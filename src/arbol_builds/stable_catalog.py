@@ -12,7 +12,7 @@ from collections.abc import Iterator
 from datetime import UTC, datetime
 from pathlib import Path
 
-from .config import BUILDER_MANAGER, NATIVE_APPLICATIONS, TRAY, bundle_info, native_bundle
+from .config import NATIVE_APPLICATIONS, bundle_info, native_bundle
 from .launcher import Record, deployment_failures, read_records
 from .service import atomic_write, components_in
 
@@ -24,10 +24,7 @@ _COMPONENT = re.compile(r"[a-z][a-z0-9-]*(?:/[a-z][a-z0-9-]*)?")
 CATALOG_NAME = "stable-builds.json"
 DESCRIPTIONS = {
     "arbol": "Arbol backend and CLI",
-    "arbol-app": "Arbol menu bar app and global shortcuts",
-    "arbol-elma-chat": "Elma Chat",
-    "arbol-seqoya-lab": "Seqoya Lab",
-    "arbol-willo-station": "Willo Station",
+    "arbol-app": "Seqoya Lab, Elma Chat and Willo Station",
     "arbol-browser": "Arbol Browser",
     "arbol-builder-manager": "Arbol Builder Manager",
     "arbol-classifier": "Arbol classifier",
@@ -49,20 +46,12 @@ def _record_name(value: object, pattern: re.Pattern[str]) -> str:
 
 def _arbol_installed(home: Path, component: str, payloads: Path) -> str | None:
     if component in NATIVE_APPLICATIONS:
-        _, identifier, _, _ = NATIVE_APPLICATIONS[component]
-        bundle = native_bundle(home, component)
-        info = bundle_info(bundle)
-        if component == TRAY and not bundle.exists():
-            info = bundle_info(native_bundle(home, "arbol-seqoya-lab"))
-            identifier = NATIVE_APPLICATIONS["arbol-seqoya-lab"][1]
-            if info.get("ArbolBuildSourceDirectory"):
-                return None
+        # The first bundle of a native component carries its Build number (BLD-0.34).
+        info = bundle_info(native_bundle(home, component))
         if not info:
             return None
-        if info.get("CFBundleIdentifier") != identifier:
+        if info.get("CFBundleIdentifier") != NATIVE_APPLICATIONS[component][0].identifier:
             raise ValueError(f"The installed {component} identity is unreadable.")
-        if component not in (TRAY, BUILDER_MANAGER) and not info.get("ArbolBuildSourceDirectory"):
-            return None
         version = int(info.get("CFBundleVersion", "0"))
         return format(version, "x") if version > 0 else None
 
@@ -152,7 +141,25 @@ def installed_number(home: Path, component: str) -> str | None:
 def _installed(home: Path, registries: Path) -> Iterator[tuple[Record, Record]]:
     arbol_registry = str(registries / "arbol")
     arbol_payloads = home / ".local/lib/sylvan-stack/arbol/stable"
+    from .driver_admission import fresh_install
+    from .driver_payload import _registered_payload, verify_gate
+
+    registry_path = Path(arbol_registry)
+    fresh = fresh_install(registry_path)
+    if fresh is not None and fresh["phase"] == "complete":
+        gate = verify_gate(registry_path)
+        if gate.digest != fresh["gateSha256"]:
+            raise ValueError("The fresh Driver selection differs from the installed gate.")
+        for row in fresh["components"]:
+            component, build = row["component"], row["build"]
+            fresh_record, payload = _registered_payload(registry_path, component, build)
+            if payload.digest != row["payloadSha256"]:
+                raise ValueError("The installed Driver package differs from the catalog selection.")
+            yield _entry(component, build, fresh_record), fresh_record
+    active = {row["component"] for row in fresh["components"]} if fresh is not None else set()
     for component in components_in(arbol_registry):
+        if component.startswith(".") or component in active:
+            continue
         _record_name(component, _COMPONENT)
         if component == "arbol-browser":
             continue

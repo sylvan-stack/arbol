@@ -18,17 +18,22 @@ from arbol_installation.paths import build_payload_directory, build_registry, in
 
 from .browser_rollback import browser_route, recover_browser_rollback, restore_browser, signed_launcher
 from .candidates import DIRECTORY, candidate_lease
-from .config import NATIVE_APPLICATIONS, TRAY, load_json, native_bundle
+from .config import NATIVE_APPLICATIONS, load_json, native_bundles
 from .driver_process import matches, process_identity
 from .launcher import BUILD_PATTERN, Record, deployment_failure, deployment_failures, executable_entry, layout_fits
 from .promotion import (
     BROWSER,
+    LEGACY_EXCHANGE_ENTRY,
+    LEGACY_EXCHANGE_ROUTE,
     check_installed_compatibility,
+    exchange_runtime_entry,
     install_app,
     native_archive,
+    publish_exchange_route,
+    reopen_native,
     stable_lock,
     tool_launcher,
-    verify_native,
+    verify_bundles,
 )
 from .schema_state import read_schema
 from .service import (
@@ -56,7 +61,7 @@ type Route = tuple[bytes, int]
 
 
 def tool_changes(home: Path, record: Record, from_build: str,
-                 guards: ExitStack) -> Iterator[tuple[Path, Route, Route]]:
+                 guards: ExitStack) -> Iterator[tuple[Path, Route | None, Route | None]]:
     component, number = record["component"], record["build"]
     check_installed_compatibility(home, record)
     if component.startswith("arbol-trunk/") and not fits(record, read_schema().pair):
@@ -74,8 +79,7 @@ def tool_changes(home: Path, record: Record, from_build: str,
     receipt = load_json(str(payload / "build.json"))
     if any(receipt.get(key) != record.get(key) for key in ("component", "build", "entry", "source")):
         raise ValueError("The previous stable payload differs from its Build record.")
-    entries = {"arbol-exchanges": "bin/arbol-exchanges"} if component == "arbol" else {}
-    entries[component.replace("/", "-")] = record["entry"]
+    entries = {component.replace("/", "-"): record["entry"]}
     previous = build_payload_directory(registry, component, from_build)
     for name, entry in entries.items():
         route = home / "Applications/Arbol/bin" / name
@@ -89,31 +93,57 @@ def tool_changes(home: Path, record: Record, from_build: str,
         if marker not in before[0].splitlines()[:3]:
             raise ValueError(f"Cannot verify the installed stable route for {name}.")
         yield route, before, after
+    if component == "arbol":
+        name = LEGACY_EXCHANGE_ROUTE
+        route = home / "Applications/Arbol/bin" / name
+        exchange_before = driver_route_bytes(route)
+        old_record = load_json(str(previous / "build.json"))
+        if (old_record["component"] != "arbol" or old_record["build"] != from_build
+                or not old_record.get("promotedAt")):
+            raise ValueError("Cannot verify the selected Backend payload.")
+        if exchange_runtime_entry(previous, old_record) == LEGACY_EXCHANGE_ENTRY:
+            expected = tool_launcher(home, previous, name, LEGACY_EXCHANGE_ENTRY, old_record)
+            if exchange_before is None or exchange_before[0] != expected:
+                raise ValueError("Cannot verify the selected Exchange launcher.")
+        elif exchange_before is not None:
+            raise ValueError("The selected Backend has an unexpected separate Exchange launcher.")
+        exchange_after = None
+        if exchange_runtime_entry(payload, record) == LEGACY_EXCHANGE_ENTRY:
+            mode = exchange_before[1] if exchange_before is not None else 0o755
+            exchange_after = (tool_launcher(home, payload, name, LEGACY_EXCHANGE_ENTRY, record), mode)
+        yield route, exchange_before, exchange_after
 
 
-def replace_routes(changes: Iterable[tuple[Path, Route, Route]]) -> None:
+def replace_routes(home: Path, changes: Iterable[tuple[Path, Route | None, Route | None]]) -> None:
+    def publish(route: Path, before: Route | None, after: Route | None) -> None:
+        if route.name == LEGACY_EXCHANGE_ROUTE:
+            publish_exchange_route(home, before, after)
+        else:
+            publish_driver_route(route, before, after)
+
     completed = []
     try:
         for route, before, after in changes:
-            publish_driver_route(route, before, after)
+            publish(route, before, after)
             completed.append((route, before, after))
     except BaseException:
         for route, before, after in reversed(completed):
-            publish_driver_route(route, after, before)
+            publish(route, after, before)
         raise
 
 
 def native_restore_folder(home: Path, component: str, record: Record, guards: ExitStack) -> Path:
+    """The folder that still holds every bundle of an earlier stable Build (BLD-0.34)."""
     build: str = record["build"]
-    name = native_bundle(home, component).name
+    names = [path.name for path in native_bundles(home, component)]
     archive = native_archive(home, component, build)
-    if (archive / name).is_dir():
-        verify_native(archive / name, component, build)
+    if all((archive / name).is_dir() for name in names):
+        verify_bundles(archive, component, build, exact=False)
         return archive
     root = home / "Builds" / DIRECTORY / component
     for run in root.glob("candidate-*"):
         candidate = run / "registry" / component / build
-        if not (candidate / name).is_dir():
+        if not all((candidate / name).is_dir() for name in names):
             continue
         with ExitStack() as verification:
             verification.enter_context(candidate_lease(run, component, home))
@@ -121,7 +151,7 @@ def native_restore_folder(home: Path, component: str, record: Record, guards: Ex
             fields = ("component", "build", "source", "entry", "finishedAt")
             if any(receipt.get(field) != record.get(field) for field in fields):
                 continue
-            verify_native(candidate / name, component, build)
+            verify_bundles(candidate, component, build)
             guards.enter_context(verification.pop_all())
             return candidate
     raise ValueError(f"The signed rollback bundle for Build {build} is unavailable.")
@@ -176,7 +206,7 @@ def rollback(component: str, build: str, reason: str, *, to: str | None = None,
     if not BUILD_PATTERN.fullmatch(build) or (to is not None and not BUILD_PATTERN.fullmatch(to)):
         raise ValueError("Use a lower-case hexadecimal Build number without a leading zero.")
     home = Path.home()
-    reopen = False
+    closed: set[str] | None = None
     try:
         with stable_lock(home, component) as registry, ExitStack() as guards:
             catalog = read_catalog(build_registry(home).parent)
@@ -252,12 +282,11 @@ def rollback(component: str, build: str, reason: str, *, to: str | None = None,
                              (json.dumps(document, ensure_ascii=False, indent=2) + "\n").encode(), durable=True)
             try:
                 if current == build and component in NATIVE_APPLICATIONS:
-                    was_open = install_app(home, archive, registry / target, restored, restore=True)
-                    reopen = was_open or component == TRAY
+                    closed = install_app(home, archive, registry / target, restored, restore=True)
                 elif browser_restore is not None:
                     restore_browser(home, *browser_restore)
                 elif changes:
-                    replace_routes(changes)
+                    replace_routes(home, changes)
             except Exception:
                 with suppress(OSError, ValueError, TypeError, KeyError, subprocess.SubprocessError):
                     refresh(home)
@@ -266,7 +295,6 @@ def rollback(component: str, build: str, reason: str, *, to: str | None = None,
             if component == "arbol":
                 restart_backend(home, build, target)
     finally:
-        if reopen:
-            flags = ["--args", "--background"] if component == TRAY else []
-            subprocess.run(["/usr/bin/open", "-g", native_bundle(home, component), *flags], check=False)
+        if closed is not None:
+            reopen_native(home, component, closed, resident=True)
     return {"component": component, "failedBuild": build, "stableBuild": target, "deploymentFailure": failure}

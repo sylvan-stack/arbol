@@ -10,27 +10,30 @@ import shutil
 import subprocess
 import sys
 import tempfile
-from collections.abc import Iterator
-from contextlib import contextmanager, suppress
+from collections.abc import Iterator, Mapping
+from contextlib import ExitStack, contextmanager, suppress
 from pathlib import Path
+from typing import Any
 
 from arbol_installation.paths import build_payload_directory, build_registry
 
 from .candidates import candidate_lease, managed_run, promotion_run
 from .config import (
+    APP,
     BUILDER_MANAGER,
     NATIVE_APPLICATIONS,
-    TRAY,
     Locations,
+    NativeBundle,
     bundle_info,
     check_stable_driver_format,
     default_repository,
     description,
     load_json,
-    native_bundle,
+    native_bundles,
     native_number,
 )
 from .driver_admission import COMPONENTS as DRIVERS
+from .driver_admission import sync_directory
 from .launcher import Record, backend_fits, executable_entry
 from .mutation import with_mutation_lock
 from .schema_state import read_schema
@@ -41,14 +44,18 @@ from .service import (
     browser_production_high_water,
     check_stable_source,
     command,
+    driver_route_bytes,
     installed_browser_selection,
     now,
+    publish_driver_route,
     reserve_numbered_folder,
     save_unlocked,
     shebang,
 )
 
 BROWSER = "arbol-browser"
+LEGACY_EXCHANGE_ROUTE = "arbol-exchanges"
+LEGACY_EXCHANGE_ENTRY = "bin/arbol-exchanges"
 # The legacy Build gates also exercise external processes, database fixtures, or
 # native qualification. Select only the package's existing isolated unit cases.
 LEGACY_UNITS = {
@@ -226,13 +233,102 @@ def check_installed_compatibility(home: Path, record: Record) -> None:
         )
 
 
+def exchange_runtime_entry(folder: Path, record: Mapping[str, Any]) -> str:
+    """The entry that runs Exchanges in a Backend package: the earlier standalone launcher or `bin/arbol`."""
+    recipe_path = folder / "arbol-build.json"
+    try:
+        recipe_bytes = recipe_path.read_bytes()
+    except FileNotFoundError:
+        recipe_bytes = b"{}"
+    recipe = json.loads(recipe_bytes)
+    if not isinstance(recipe, dict):
+        raise ValueError("The packaged Backend recipe is unreadable.")
+    entry = record["entry"]
+    if "exchangeRuntimeEntry" not in recipe:
+        if executable_entry(str(folder), LEGACY_EXCHANGE_ENTRY) is None:
+            raise ValueError("The retained Backend is missing its Exchange executable.")
+        return LEGACY_EXCHANGE_ENTRY
+    manifest_path = folder / "package-manifest.json"
+    manifest = json.loads(manifest_path.read_bytes())
+    if (not isinstance(manifest, dict) or not isinstance(manifest.get("files"), dict)
+            or not isinstance(manifest.get("source"), dict)):
+        raise ValueError("The packaged Backend manifest is unreadable.")
+    files = manifest["files"]
+    if (recipe["exchangeRuntimeEntry"] != "arbol" or entry != "bin/arbol"
+            or recipe_path.resolve(strict=True) != recipe_path
+            or manifest_path.resolve(strict=True) != manifest_path
+            or manifest["format"] != 1 or manifest["component"] != "arbol"
+            or manifest["build"] != record["build"] or manifest["entry"] != entry
+            or manifest["source"]["commit"] != record["source"]["commit"]
+            or files.get("arbol-build.json") != hashlib.sha256(recipe_bytes).hexdigest()
+            or executable_entry(str(folder), entry) is None
+            or any(name in files or os.path.lexists(folder / name)
+                   for name in (LEGACY_EXCHANGE_ENTRY, "bin/exchanges_entry.py"))):
+        raise ValueError("The packaged Exchange entry differs from the selected Backend.")
+    for name in (entry, "bin/arbol_entry.py"):
+        path = folder / name
+        if path.resolve(strict=True) != path or files.get(name) != hashlib.sha256(path.read_bytes()).hexdigest():
+            raise ValueError("The verified Backend Exchange executable changed.")
+    return "bin/arbol"
+
+
+def publish_exchange_route(
+    home: Path, before: tuple[bytes, int] | None, after: tuple[bytes, int] | None,
+) -> None:
+    route = home / "Applications/Arbol/bin" / LEGACY_EXCHANGE_ROUTE
+    alias = home / ".local/bin" / LEGACY_EXCHANGE_ROUTE
+    link = None
+    if os.path.lexists(alias):
+        if not alias.is_symlink() or alias.resolve() != route:
+            raise ValueError(f"Unrecognized Exchange command alias: {alias}")
+        link = os.readlink(alias)
+    try:
+        publish_driver_route(route, before, after)
+        if after is None and link is not None:
+            alias.unlink()
+            sync_directory(alias.parent)
+        elif after is not None and link is None:
+            alias.symlink_to(route)
+            sync_directory(alias.parent)
+    except BaseException:
+        if link is not None and not os.path.lexists(alias):
+            alias.symlink_to(link)
+            sync_directory(alias.parent)
+        elif link is None and alias.is_symlink() and alias.resolve() == route:
+            alias.unlink()
+            sync_directory(alias.parent)
+        if driver_route_bytes(route) == after and after != before:
+            publish_driver_route(route, after, before)
+        raise
+
+
+def retire_exchange_route(home: Path, build: str) -> None:
+    route = home / "Applications/Arbol/bin" / LEGACY_EXCHANGE_ROUTE
+    before = driver_route_bytes(route)
+    if before is not None:
+        marker = re.search(rb"^# stable-payload (.+)$", before[0], re.MULTILINE)
+        expected = build_payload_directory(build_registry(home), "arbol", build).parent
+        old = Path(os.fsdecode(marker[1])) if marker else None
+        if (old is None or old.parent != expected or old.resolve(strict=True) != old
+                or re.fullmatch(r"[1-9a-f][0-9a-f]{0,15}", old.name) is None
+                or int(old.name, 16) >= int(build, 16)):
+            raise ValueError("Unrecognized prior stable Exchange launcher.")
+        record = load_json(str(old / "build.json"))
+        if (record["component"] != "arbol" or record["build"] != old.name or not record.get("promotedAt")
+                or exchange_runtime_entry(old, record) != LEGACY_EXCHANGE_ENTRY
+                or before[0] != tool_launcher(home, old, LEGACY_EXCHANGE_ROUTE, LEGACY_EXCHANGE_ENTRY, record)):
+            raise ValueError("The prior Exchange launcher does not match its stable Backend.")
+    publish_exchange_route(home, before, None)
+
+
 def install_tools(home: Path, folder: Path, target: Path, record: Record) -> None:
     component, build = record["component"], record["build"]
     payload = build_payload_directory(build_registry(home), component, build)
     payload.parent.mkdir(parents=True, mode=0o700, exist_ok=True)
     entries = {component.replace("/", "-"): record["entry"]}
-    if component == "arbol":
-        entries["arbol-exchanges"] = "bin/arbol-exchanges"
+    has_legacy_exchange = component == "arbol" and exchange_runtime_entry(folder, record) == LEGACY_EXCHANGE_ENTRY
+    if has_legacy_exchange:
+        entries[LEGACY_EXCHANGE_ROUTE] = LEGACY_EXCHANGE_ENTRY
     bin_dir = home / "Applications/Arbol/bin"
     aliases = home / ".local/bin"
     bin_dir.mkdir(parents=True, exist_ok=True)
@@ -283,6 +379,8 @@ def install_tools(home: Path, folder: Path, target: Path, record: Record) -> Non
                 if not alias.is_symlink():
                     alias.symlink_to(route)
                     installed_aliases.append(alias)
+            if component == "arbol" and not has_legacy_exchange:
+                retire_exchange_route(home, build)
         except BaseException:
             for alias in reversed(installed_aliases):
                 alias.unlink()
@@ -335,88 +433,123 @@ def native_archive(home: Path, component: str, build: str) -> Path:
     return home / ".local/lib/sylvan-stack/arbol/rollback-apps" / component / build
 
 
-def verify_native(bundle: Path, component: str, build: str) -> None:
-    name, identifier, executable, _ = NATIVE_APPLICATIONS[component]
+def verify_native(bundle: Path, expected: NativeBundle, build: str | None) -> None:
+    """The bundle's identity and signature, and its Build number when one is expected."""
     info = bundle_info(bundle)
-    if (bundle.resolve(strict=True) != bundle or info.get("CFBundleIdentifier") != identifier
-            or info.get("CFBundleExecutable") != executable or info.get("CFBundleVersion") != str(int(build, 16))):
-        raise ValueError(f"The {name} bundle has a different application identity or Build number.")
+    if (bundle.resolve(strict=True) != bundle or info.get("CFBundleIdentifier") != expected.identifier
+            or info.get("CFBundleExecutable") != expected.executable
+            or (build is not None and info.get("CFBundleVersion") != str(int(build, 16)))):
+        raise ValueError(f"The {expected.name} bundle has a different application identity or Build number.")
     subprocess.run(["/usr/bin/codesign", "--verify", "--deep", "--strict", bundle], check=True)
 
 
-def archive_native(home: Path, component: str, number: int, installed: Path) -> None:
+def verify_bundles(folder: Path, component: str, build: str, *, exact: bool = True) -> None:
+    """Every bundle of a native component in one folder (BLD-0.34).
+
+    The first bundle always carries the Build number. The others carry it too in a candidate. In a rollback
+    archive they are whatever was installed next to it, so only their identity and signature are checked."""
+    for index, expected in enumerate(NATIVE_APPLICATIONS[component]):
+        verify_native(folder / f"{expected.name}.app", expected, build if exact or index == 0 else None)
+
+
+def archive_native(home: Path, component: str, number: int) -> None:
+    """Keep the installed bundles of the outgoing Build for a rollback."""
     if number <= 0:
         return
     build = format(number, "x")
+    bundles = NATIVE_APPLICATIONS[component]
     archive = native_archive(home, component, build)
     archive.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     if archive.parent.resolve(strict=True) != archive.parent:
         raise ValueError("The native rollback archive must be a physical directory.")
     if archive.is_dir():
-        verify_native(archive / installed.name, component, build)
+        verify_native(archive / f"{bundles[0].name}.app", bundles[0], build)
         return
     with tempfile.TemporaryDirectory(prefix=".archive-", dir=archive.parent) as staging:
         copy = Path(staging) / "bundle"
         copy.mkdir(mode=0o700)
-        subprocess.run(["/usr/bin/ditto", installed, copy / installed.name], check=True)
-        verify_native(copy / installed.name, component, build)
+        for index, (expected, installed) in enumerate(zip(bundles, native_bundles(home, component), strict=True)):
+            if index and not installed.is_dir():
+                continue  # A bundle that was not installed cannot be restored either.
+            subprocess.run(["/usr/bin/ditto", installed, copy / installed.name], check=True)
+            verify_native(copy / installed.name, expected, None if index else build)
         copy.rename(archive)
 
 
-def install_app(home: Path, folder: Path, target: Path, record: Record, *, restore: bool = False) -> bool:
+def reopen_native(home: Path, component: str, opened: set[str], *, resident: bool,
+                  show_builder: bool = False) -> None:
+    """Start again the bundles that an installation closed.
+
+    Seqoya Lab is the resident of the App: it owns the tray and the global shortcuts, so after an installation
+    it starts in the background whether or not it was running."""
+    for index, path in enumerate(native_bundles(home, component)):
+        first = index == 0
+        wanted = str(path) in opened or (first and (
+            (component == APP and resident) or (component == BUILDER_MANAGER and show_builder)))
+        if wanted and path.is_dir():
+            arguments = ["--args", "--background"] if component == APP and first else []
+            subprocess.run(["/usr/bin/open", "-g", path, *arguments], check=False)
+
+
+def install_app(home: Path, folder: Path, target: Path, record: Record, *, restore: bool = False) -> set[str]:
+    """Replace every installed bundle of a native component with those in `folder`, or leave all as they were.
+
+    Returns the installed bundles that were running and were closed for the replacement (BLD-0.34)."""
     component, build = record["component"], record["build"]
-    name = NATIVE_APPLICATIONS[component][0]
-    installed = native_bundle(home, component)
-    installed.parent.mkdir(parents=True, exist_ok=True)
+    bundles = NATIVE_APPLICATIONS[component]
+    places = native_bundles(home, component)
+    title = bundles[0].name
     previous = native_number(home, component)
     if not restore and previous >= int(build, 16):
-        raise ValueError(f"{name} already has an equal or newer Build installed.")
-    with (tempfile.TemporaryDirectory(prefix=".arbol-promotion-", dir=installed.parent) as staging,
-          tempfile.TemporaryDirectory(prefix=".promotion-", dir=target.parent) as registry):
-        area = Path(staging)
-        candidate = area / installed.name
-        subprocess.run(["/usr/bin/ditto", folder / installed.name, candidate], check=True)
-        verify_native(candidate, component, build)
+        raise ValueError(f"{title} already has an equal or newer Build installed.")
+    with ExitStack() as stack:
+        staged: list[tuple[Path, Path, Path]] = []
+        for index, (expected, installed) in enumerate(zip(bundles, places, strict=True)):
+            installed.parent.mkdir(parents=True, exist_ok=True)
+            area = Path(stack.enter_context(
+                tempfile.TemporaryDirectory(prefix=".arbol-promotion-", dir=installed.parent)))
+            candidate = area / installed.name
+            subprocess.run(["/usr/bin/ditto", folder / installed.name, candidate], check=True)
+            # A rollback archive names its Build in the first bundle only; see verify_bundles.
+            verify_native(candidate, expected, None if restore and index else build)
+            staged.append((candidate, installed, area / "previous.app"))
+        registry = stack.enter_context(tempfile.TemporaryDirectory(prefix=".promotion-", dir=target.parent))
         staged_record = Path(registry) / "record"
         if not restore:
             stage_record(staged_record, folder, record)
-            archive_native(home, component, previous, installed)
-        quit_script = area / "close-apps.swift"
+            archive_native(home, component, previous)
+        quit_script = staged[0][0].parent / "close-apps.swift"
         quit_script.write_text(CLOSE_APPS)
-        paths = [installed]
-        legacy_tray = native_bundle(home, "arbol-seqoya-lab")
-        if component == TRAY and legacy_tray.is_dir() and not bundle_info(legacy_tray).get("ArbolBuildSourceDirectory"):
-            paths.append(legacy_tray)
-        print(f"Installing {name}.", flush=True)
-        result = subprocess.run(["/usr/bin/swift", quit_script, *paths], stdout=subprocess.PIPE, text=True)
+        print(f"Installing {', '.join(bundle.name for bundle in bundles)}.", flush=True)
+        result = subprocess.run(["/usr/bin/swift", quit_script, *places], stdout=subprocess.PIPE, text=True)
         previously_open = set(result.stdout.splitlines())
-        backup = area / "previous.app"
-        login = installed / "Contents/Resources/install-login"
+        login = places[0] / "Contents/Resources/install-login"
         try:
             if result.returncode:
-                raise ValueError(f"{name} could not close cleanly. Close it and retry promotion.")
-            if installed.exists():
-                installed.rename(backup)
-            candidate.rename(installed)
+                raise ValueError(f"{title} could not close cleanly. Close it and retry promotion.")
+            for candidate, installed, backup in staged:
+                if installed.exists():
+                    installed.rename(backup)
+                candidate.rename(installed)
             launch_services = Path("/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister")
-            subprocess.run([launch_services, "-f", installed], check=True)
-            if component == TRAY:
+            for installed in places:
+                subprocess.run([launch_services, "-f", installed], check=True)
+            if component == APP:
                 subprocess.run([login], check=True)
             if not restore:
                 staged_record.rename(target)
         except BaseException:
-            if not candidate.exists():
-                installed.rename(candidate)
-            if backup.exists():
-                backup.rename(installed)
-            if component == TRAY and login.is_file() and not result.returncode:
+            # Each bundle goes back on its own, whichever of its two moves had happened.
+            for candidate, installed, backup in reversed(staged):
+                if not candidate.exists() and installed.exists():
+                    installed.rename(candidate)
+                if backup.exists():
+                    backup.rename(installed)
+            if component == APP and login.is_file() and not result.returncode:
                 subprocess.run([login], check=False)
-            for path in paths:
-                if str(path) in previously_open and path.is_dir():
-                    arguments = ["--args", "--background"] if component == TRAY else []
-                    subprocess.run(["/usr/bin/open", "-g", path, *arguments], check=False)
+            reopen_native(home, component, previously_open, resident=False)
             raise
-        return str(installed) in previously_open
+        return previously_open
 
 
 def install_browser(home: Path, folder: Path, target: Path, record: Record) -> None:
@@ -470,11 +603,11 @@ def stable_lock(home: Path, component: str) -> Iterator[Path]:
 
 
 def _promote(home: Path, folder: Path, *, show_builder: bool, unit_tests: bool) -> Record:
-    from .stable_catalog import refresh
+    from .stable_catalog import installed_number, refresh
 
     record, recipe, repo = check_candidate(folder)
     component, build = record["component"], record["build"]
-    reopen_app = False
+    closed: set[str] | None = None
     try:
         with stable_lock(home, component) as registry:
             check_stable_driver_format(component, record.get("dataFormat"))
@@ -486,6 +619,9 @@ def _promote(home: Path, folder: Path, *, show_builder: bool, unit_tests: bool) 
                     raise ValueError("This stable Build number is already in use. Rebuild before promoting.")
                 if unit_tests and "promotionUnitResults" not in installed:
                     raise ValueError("This Build is already installed. Request a separate unit-test run for it.")
+                if (component == "arbol" and installed_number(home, component) == build
+                        and exchange_runtime_entry(folder, record) != LEGACY_EXCHANGE_ENTRY):
+                    retire_exchange_route(home, build)
             else:
                 if unit_tests:
                     record["promotionUnitResults"] = run_units(folder, record, recipe, repo)
@@ -494,8 +630,7 @@ def _promote(home: Path, folder: Path, *, show_builder: bool, unit_tests: bool) 
                 record["promotedAt"] = now()
                 print(f"Installing stable Build {build}…", flush=True)
                 if component in NATIVE_APPLICATIONS:
-                    was_open = install_app(home, folder, target, record)
-                    reopen_app = was_open or component == TRAY or (component == BUILDER_MANAGER and show_builder)
+                    closed = install_app(home, folder, target, record)
                 elif component == BROWSER:
                     install_browser(home, folder, target, record)
                 else:
@@ -508,11 +643,7 @@ def _promote(home: Path, folder: Path, *, show_builder: bool, unit_tests: bool) 
                     f"Retry promotion to refresh it. {error}"
                 ) from error
     finally:
-        if reopen_app:
-            installed_app = native_bundle(home, component)
-            arguments = ["--args", "--background"] if component == TRAY else []
-            if component == TRAY and show_builder:
-                arguments = ["--args", "--show-builder"]
-            subprocess.run(["/usr/bin/open", "-g", installed_app, *arguments], check=False)
+        if closed is not None:
+            reopen_native(home, component, closed, resident=True, show_builder=show_builder)
     print(f"Stable Build {build} installed.", flush=True)
     return {"component": component, "build": build, "status": "installed"}

@@ -49,6 +49,13 @@ historical entries. Use `arbol-builds catalog` to refresh it on demand.
 The stable macOS installation schedules `arbol-builds maintenance` every
 five minutes to expire temporary runs and refresh the catalog.
 
+Seqoya Lab, Elma Chat and Willo Station are the one component `arbol-app`
+(BLD-0.34). Its Build holds the three bundles. `promote` installs them
+together to their folders under `~/Applications`, runs the login installer
+of Seqoya Lab, and puts all three earlier bundles back when a step fails.
+Arbol Builder Manager is the component `arbol-builder-manager`. Both build
+from the shared checkout of `arbol-app`.
+
 Explicit `--registry-dir` and `--bin-dir` options still select a caller-managed
 run. The installed registry is protected from build output and run release.
 Maintenance and selection default to `~/Builds/registries/arbol/` and

@@ -6,7 +6,7 @@ import plistlib
 import subprocess
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
 from arbol_installation.paths import build_registry, installation_root
 
@@ -23,17 +23,30 @@ from .launcher import (
     trunk,
 )
 
+APP = "arbol-app"
 BUILDER_MANAGER = "arbol-builder-manager"
 BUILDER_TITLE = "Arbol Builder Manager"
 BUILDER_IDENTIFIER = "com.sylvan-stack.arbol-builder-manager"
-TRAY = "arbol-app"
-NATIVE_APPLICATIONS = {
-    TRAY: ("Arbol App", "com.sylvan-stack.arbol-tray", TRAY, ""),
-    "arbol-elma-chat": ("Elma Chat", "com.sylvan-stack.elma-chat", "Elma Chat", "surfaces/elma"),
-    "arbol-seqoya-lab": ("Seqoya Lab", "com.sylvan-stack.arbol", "Seqoya Lab", "surfaces/seqoya"),
-    "arbol-willo-station": ("Willo Station", "com.sylvan-stack.willo-station", "Willo Station", "surfaces/willo"),
-    BUILDER_MANAGER: (BUILDER_TITLE, BUILDER_IDENTIFIER, BUILDER_MANAGER, "builder-manager"),
+
+
+class NativeBundle(NamedTuple):
+    name: str
+    identifier: str
+    executable: str
+
+
+# The bundles of each native component (BLD-0.34). The first one carries the component's installed Build
+# number and its recipe's entry; one Build holds all of them and one promotion installs them together.
+NATIVE_APPLICATIONS: dict[str, tuple[NativeBundle, ...]] = {
+    APP: (
+        NativeBundle("Seqoya Lab", "com.sylvan-stack.arbol", "Seqoya Lab"),
+        NativeBundle("Elma Chat", "com.sylvan-stack.elma-chat", "Elma Chat"),
+        NativeBundle("Willo Station", "com.sylvan-stack.willo-station", "Willo Station"),
+    ),
+    BUILDER_MANAGER: (NativeBundle(BUILDER_TITLE, BUILDER_IDENTIFIER, BUILDER_MANAGER),),
 }
+# Where each native component's recipe is, inside the shared checkout of arbol-app.
+NATIVE_SOURCES = {APP: "", BUILDER_MANAGER: "builder-manager"}
 
 KINDS = ("unit", "contract", "live")
 # The characters JavaScript's trim() removes, which decided what counted as blank in the Node.js tool.
@@ -96,40 +109,19 @@ def default_repository(component: str) -> str:
     folder = os.path.join(os.path.expanduser("~"), "repos/sylvan-stack")
     if trunk(component):
         return os.path.join(folder, TRUNKS, "trunks", component[len(TRUNKS) + 1:])
-    if component in NATIVE_APPLICATIONS:
-        home = Path.home()
-        name, bundle_id, executable, relative = NATIVE_APPLICATIONS[component]
-        shared = Path(folder) / "arbol-app" / relative
-        expected = f"{name}.app/Contents/MacOS/{executable}"
-
-        def has_recipe(path: Path) -> bool:
-            try:
-                return bool(load_json(str(path / "arbol-build.json")).get("entry") == expected)
-            except (OSError, ValueError, AttributeError):
-                return False
-
-        if has_recipe(shared):
-            return str(shared)
-        name_path = native_bundle(home, component)
-        tray_path = native_bundle(home, TRAY)
-        for path, identifier, subfolder in (
-            (name_path, bundle_id, ""),
-            (tray_path, NATIVE_APPLICATIONS[TRAY][1], relative),
-        ):
-            info = bundle_info(path)
-            source = info.get("ArbolBuildSourceDirectory")
-            if info.get("CFBundleIdentifier") == identifier and isinstance(source, str) and Path(source).is_absolute():
-                candidate = Path(source) / subfolder
-                if has_recipe(candidate):
-                    return str(candidate)
-        return str(shared)
+    if component in NATIVE_SOURCES:
+        return os.path.normpath(os.path.join(folder, APP, NATIVE_SOURCES[component]))
     return os.path.join(folder, component)
 
 
+def native_bundles(home: Path, component: str) -> list[Path]:
+    """Where the component's bundles are installed, in the order of NATIVE_APPLICATIONS."""
+    return [home / "Applications" / bundle.name / f"{bundle.name}.app" for bundle in NATIVE_APPLICATIONS[component]]
+
 
 def native_bundle(home: Path, component: str) -> Path:
-    name = NATIVE_APPLICATIONS[component][0]
-    return home / "Applications" / name / f"{name}.app"
+    """The installed bundle that carries the component's Build number."""
+    return native_bundles(home, component)[0]
 
 
 def bundle_info(path: Path) -> dict[str, Any]:
@@ -142,7 +134,7 @@ def bundle_info(path: Path) -> dict[str, Any]:
 
 def native_number(home: Path, component: str) -> int:
     info = bundle_info(native_bundle(home, component))
-    if info.get("CFBundleIdentifier") != NATIVE_APPLICATIONS[component][1]:
+    if info.get("CFBundleIdentifier") != NATIVE_APPLICATIONS[component][0].identifier:
         return 0
     try:
         return int(info.get("CFBundleVersion", "0"))
