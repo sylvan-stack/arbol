@@ -221,9 +221,9 @@ async def remove_run(path: Path, expected: os.stat_result | None = None) -> None
     raise OSError("The released run could not be fully removed.")
 
 
-async def sweep(home: Path) -> None:
-    if home.resolve() == Path(pwd.getpwuid(os.getuid()).pw_dir).resolve():
-        return  # Forester owns the installed queue and applies the shared space policy.
+async def sweep(home: Path, *, installed: bool = False) -> None:
+    if not installed and home.resolve() == Path(pwd.getpwuid(os.getuid()).pw_dir).resolve():
+        return  # The installed Arbol Build maintenance job owns this queue.
     queue = home.resolve() / "Builds" / QUEUE
     with ExitStack() as stack:
         try:

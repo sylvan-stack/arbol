@@ -238,9 +238,17 @@ def prune_browser_releases(home: Path, selected_build: str, selected_sha: str) -
         if selected is None or (selected["build"], selected["imageSha256"]) != (selected_build, selected_sha):
             raise ValueError("Installed Browser selection changed before maintenance.")
         browser_private_directory(releases)
+        archives = support / "rollback-launchers"
+        rollback_builds = (path.stem for path in releases.glob("*.json")
+                           if browser_release_number(path.stem) and int(path.stem, 16) < int(selected_build, 16)
+                           and (archives / path.stem).is_file())
+        previous = max(rollback_builds, key=lambda build: int(build, 16), default=None)
         for path in sorted(releases.glob("*.json")):
             build = path.stem
             if build == selected_build or not browser_release_number(build):
+                continue
+            if build == previous:
+                result["retained"].append(build)
                 continue
             guard = uses / build
             try:

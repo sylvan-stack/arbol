@@ -17,6 +17,7 @@ import ast
 import fcntl
 import json
 import os
+import plistlib
 import re
 import shutil
 import signal
@@ -227,6 +228,34 @@ def preflight_launchers(folder: Path) -> None:
             _keep_driver_gate(str(folder), found[0], found[1])
 
 
+def install_maintenance(folder: Path) -> None:
+    home = Path.home()
+    launcher = home / "Applications/Arbol/bin/arbol-builds"
+    if (sys.platform != "darwin" or folder != home / ".local/lib/sylvan-stack/arbol/bin"
+            or not launcher.is_file()):
+        return
+    label = "com.sylvan-stack.arbol-builds"
+    domain = f"gui/{os.getuid()}"
+    launchctl = "/bin/launchctl"
+    agents = home / "Library/LaunchAgents"
+    agents.mkdir(parents=True, exist_ok=True)
+    plist = agents / f"{label}.plist"
+    log = home / "Library/Logs/arbol-builds-maintenance.log"
+    data = plistlib.dumps({
+        "Label": label, "ProgramArguments": [str(launcher), "maintenance"],
+        "StartInterval": 300, "StandardOutPath": str(log), "StandardErrorPath": str(log),
+    })
+    changed = not plist.is_file() or plist.read_bytes() != data
+    loaded = subprocess.run([launchctl, "print", f"{domain}/{label}"], stdout=subprocess.DEVNULL,
+                            stderr=subprocess.DEVNULL, check=False).returncode == 0
+    if changed:
+        atomic_write(str(plist), data, 0o600)
+        if loaded:
+            subprocess.run([launchctl, "bootout", f"{domain}/{label}"], check=True)
+    if changed or not loaded:
+        subprocess.run([launchctl, "bootstrap", domain, plist], check=True)
+
+
 def install(args: list[str]) -> dict[str, object]:
     words, values = options(args, ["--bin-dir"])
     if words:
@@ -281,6 +310,7 @@ def install(args: list[str]) -> dict[str, object]:
         # The earlier Node.js tool goes last, once its replacement and every launcher are in place.
         for name in NODE_FILES:
             (library / name).unlink(missing_ok=True)
+    install_maintenance(folder)
     return {"bin": str(folder), "program": str(program),
             "agentsProgram": str(agents_program), "python": str(python), "launchers": launchers}
 

@@ -2,12 +2,13 @@
 
 import json
 import os
+import plistlib
 import subprocess
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from arbol_installation.paths import build_registry
+from arbol_installation.paths import build_registry, installation_root
 
 from .launcher import (
     COMPONENT_PATTERN,
@@ -21,6 +22,18 @@ from .launcher import (
     schema_compatibility,
     trunk,
 )
+
+BUILDER_MANAGER = "arbol-builder-manager"
+BUILDER_TITLE = "Arbol Builder Manager"
+BUILDER_IDENTIFIER = "com.sylvan-stack.arbol-builder-manager"
+TRAY = "arbol-app"
+NATIVE_APPLICATIONS = {
+    TRAY: ("Arbol App", "com.sylvan-stack.arbol-tray", TRAY, ""),
+    "arbol-elma-chat": ("Elma Chat", "com.sylvan-stack.elma-chat", "Elma Chat", "surfaces/elma"),
+    "arbol-seqoya-lab": ("Seqoya Lab", "com.sylvan-stack.arbol", "Seqoya Lab", "surfaces/seqoya"),
+    "arbol-willo-station": ("Willo Station", "com.sylvan-stack.willo-station", "Willo Station", "surfaces/willo"),
+    BUILDER_MANAGER: (BUILDER_TITLE, BUILDER_IDENTIFIER, BUILDER_MANAGER, "builder-manager"),
+}
 
 KINDS = ("unit", "contract", "live")
 # The characters JavaScript's trim() removes, which decided what counted as blank in the Node.js tool.
@@ -50,13 +63,91 @@ def component_name(name: str) -> str:
     return name
 
 
+def check_stable_driver_format(component: str, data_format: object) -> None:
+    if component == "arbol-codex-driver" and data_format != 2:
+        raise ValueError("Stable Codex Driver delivery requires data format 2. Format 1 is retired.")
+
+
+def configured_repository(home: Path, component: str) -> str | None:
+    settings = installation_root(home) / "build-sources.json"
+    try:
+        sources = load_json(str(settings))
+    except FileNotFoundError:
+        return None
+    if not isinstance(sources, dict):
+        raise ValueError("Build source settings must map components to absolute repository paths.")
+    if component not in sources:
+        return None
+    source = sources[component]
+    if not isinstance(source, str) or not Path(source).is_absolute():
+        raise ValueError(f"The configured source for {component} must be an absolute path.")
+    recipe = load_json(str(Path(source) / "arbol-build.json"))
+    if not isinstance(recipe, dict) or recipe.get("component") != component:
+        raise ValueError(f"The configured source for {component} has a different Build recipe.")
+    return source
+
+
 def default_repository(component: str) -> str:
     """~/repos/sylvan-stack/<component>, and for a Trunk its folder trunks/<code name>/ in arbol-trunk: the
     shared checkouts on main (FOR-D2; BLD-D18 superseded by the single-checkout migration)."""
+    override = configured_repository(Path.home(), component)
+    if override is not None:
+        return override
     folder = os.path.join(os.path.expanduser("~"), "repos/sylvan-stack")
     if trunk(component):
         return os.path.join(folder, TRUNKS, "trunks", component[len(TRUNKS) + 1:])
+    if component in NATIVE_APPLICATIONS:
+        home = Path.home()
+        name, bundle_id, executable, relative = NATIVE_APPLICATIONS[component]
+        shared = Path(folder) / "arbol-app" / relative
+        expected = f"{name}.app/Contents/MacOS/{executable}"
+
+        def has_recipe(path: Path) -> bool:
+            try:
+                return bool(load_json(str(path / "arbol-build.json")).get("entry") == expected)
+            except (OSError, ValueError, AttributeError):
+                return False
+
+        if has_recipe(shared):
+            return str(shared)
+        name_path = native_bundle(home, component)
+        tray_path = native_bundle(home, TRAY)
+        for path, identifier, subfolder in (
+            (name_path, bundle_id, ""),
+            (tray_path, NATIVE_APPLICATIONS[TRAY][1], relative),
+        ):
+            info = bundle_info(path)
+            source = info.get("ArbolBuildSourceDirectory")
+            if info.get("CFBundleIdentifier") == identifier and isinstance(source, str) and Path(source).is_absolute():
+                candidate = Path(source) / subfolder
+                if has_recipe(candidate):
+                    return str(candidate)
+        return str(shared)
     return os.path.join(folder, component)
+
+
+
+def native_bundle(home: Path, component: str) -> Path:
+    name = NATIVE_APPLICATIONS[component][0]
+    return home / "Applications" / name / f"{name}.app"
+
+
+def bundle_info(path: Path) -> dict[str, Any]:
+    try:
+        info = plistlib.loads((path / "Contents/Info.plist").read_bytes())
+        return info if isinstance(info, dict) else {}
+    except (OSError, ValueError, plistlib.InvalidFileException):
+        return {}
+
+
+def native_number(home: Path, component: str) -> int:
+    info = bundle_info(native_bundle(home, component))
+    if info.get("CFBundleIdentifier") != NATIVE_APPLICATIONS[component][1]:
+        return 0
+    try:
+        return int(info.get("CFBundleVersion", "0"))
+    except (ValueError, TypeError):
+        return 0
 
 
 def load_json(path: str) -> Any:

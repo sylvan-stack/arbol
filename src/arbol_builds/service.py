@@ -27,7 +27,7 @@ from arbol_installation.admission import Admission, AdmissionRefusal, runtime_fo
 from arbol_installation.build_output import unseal_directories
 from arbol_installation.paths import build_payload_directory, build_registry, prepare_installation
 
-from .config import Locations, default_repository, description, load_json, selected_checks
+from .config import Locations, check_stable_driver_format, default_repository, description, load_json, selected_checks
 from .launcher import (
     BUILD_PATTERN,
     DRIVER_LAUNCHER_MARK,
@@ -37,6 +37,8 @@ from .launcher import (
     backend_fits,
     code_name,
     default_record,
+    deployment_failure,
+    deployment_failures,
     executable_entry,
     installation_layout,
     numbered_folders,
@@ -186,14 +188,12 @@ def browser_release_allocation(paths: Locations, source: dict[str, Any],
     home = Path(pwd.getpwuid(os.getuid()).pw_dir)
     registry = Path(paths.registry)
     run = registry.parent
-    managed = home / "Builds/sylvan-stack/arbol-browser"
+    from .candidates import managed_run
+
     if (not re.fullmatch(r"[0-9a-f]{40}", review) or source["uncommittedChanges"]
-            or registry.name != "registry" or Path(paths.bin) != run / "bin"
-            or not run.is_relative_to(managed) or run == managed or run.resolve() != run):
+            or registry.name != "registry" or Path(paths.bin) != run / "bin"):
         raise ValueError("A Browser release needs a clean reviewed commit and a private managed Browser run.")
-    info = run.lstat()
-    if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or stat.S_IMODE(info.st_mode) != 0o700:
-        raise ValueError("Browser release run must be a private physical directory.")
+    managed_run(run, "arbol-browser", home)
     state_root = run / "browser-state"
     state_root.mkdir(mode=0o700, exist_ok=True)
     browser_private_directory(state_root)
@@ -653,23 +653,49 @@ def command(text: str, repo: str, folder: str, number: str, log: int, stop: Stop
     return code == 0 and not stop.requested
 
 
+def check_stable_source(home: Path, component: str, commit: str) -> None:
+    failures = deployment_failures(str(build_registry(home)), component)
+    for build, failure in failures.items():
+        if failure["sourceCommit"] == commit:
+            raise ValueError(
+                f"{component} source {commit} failed stable deployment as Build {build}. "
+                f"{failure['reason']} Use a newer corrective commit."
+            )
+
+
 def build_component(component: str, paths: Locations, stop: Stop, *, browser_release_review: str | None = None,
-                    additional_check: str | None = None) -> Record:
+                    additional_check: str | None = None, package_only: bool = False,
+                    stable_candidate: bool = False) -> Record:
     if component in ("arbol-root", "arbol-roots"):
         raise ValueError("The legacy Root runtime cannot be built by this release.")
     repo = os.path.abspath(paths.repo or default_repository(component))
     config, version, source = description(repo, component)
+    if stable_candidate or browser_release_review is not None:
+        check_stable_driver_format(component, config.get("dataFormat"))
+        check_stable_source(Path.home(), component, source["commit"])
     if component == "arbol" and not schema_compatibility(config.get("schemaCompatibility")):
         raise ValueError("Arbol must declare schemaCompatibility in arbol-build.json.")
-    config = {**config, "checks": selected_checks(config, additional_check)}
     if browser_release_review is not None:
         if component != "arbol-browser":
             raise ValueError("A Browser release requires the arbol-browser component.")
         if "promotionUnitTests" not in config:
             raise ValueError("A Browser release requires an explicit promotionUnitTests selection.")
+    if package_only or stable_candidate:
+        if additional_check is not None or (package_only and (stable_candidate or browser_release_review is not None)):
+            raise ValueError("A package-only or stable candidate Build cannot select additional checks.")
+        config = {**config, "packageOnly": True, "stableCandidate": stable_candidate,
+                  "checks": [check for check in config["checks"] if "kind" not in check]}
+    else:
+        selection = {**config, "promotionUnitTests": []} if browser_release_review is not None else config
+        config = {**config, "checks": selected_checks(selection, additional_check)}
+    if browser_release_review is not None:
         with browser_release_allocation(paths, source, browser_release_review) as (folder, build, release):
             return build_allocated(component, paths, stop, repo, config, version, source, folder, build, release)
-    folder, build = reserve(paths.registry, component)
+    if stable_candidate:
+        from .promotion import allocate_candidate
+        folder, build = allocate_candidate(paths, component)
+    else:
+        folder, build = reserve(paths.registry, component)
     return build_allocated(component, paths, stop, repo, config, version, source, folder, build)
 
 
@@ -719,6 +745,10 @@ def build_allocated(component: str, paths: Locations, stop: Stop, repo: str, con
                       "startedAt": now(), "source": source, "entry": config["entry"], "checks": []}
     if release is not None:
         record["productionRelease"] = release.copy()
+    if config.get("packageOnly") is True:
+        record["packageOnly"] = True
+    if config.get("stableCandidate") is True:
+        record["stableCandidate"] = True
     if "promotionUnitTests" in config:
         record["promotionUnitTests"] = config["promotionUnitTests"]
     # Whole numbers, also when written 1.0, in the order of BuildRecord.
@@ -756,8 +786,6 @@ def build_allocated(component: str, paths: Locations, stop: Stop, repo: str, con
         if executable_entry(folder, config["entry"]) is None:
             raise RuntimeError("The entry must be an executable file within the Build folder.")
         stage = "check"
-        if record.get("promotionUnitTests") == []:
-            os.write(log, b"\nPromotion unit test selection is empty.\n")
         for check in config["checks"]:
             name = check["name"]
             passed = command(check["command"], repo, folder, build, log, stop)
@@ -856,8 +884,12 @@ def last_start(folder: str) -> str | None:
 def build_details(registry: str, record: Record) -> Record:
     """Derived inventory fields never become part of build.json."""
     started = last_start(os.path.join(registry, record["component"], record["build"]))
-    return {**record, "installationLayout": installation_layout(record), "lastStart": started,
-            "unusedSince": started or record.get("finishedAt") or record["startedAt"]}
+    details = {**record, "installationLayout": installation_layout(record), "lastStart": started,
+               "unusedSince": started or record.get("finishedAt") or record["startedAt"]}
+    failure = deployment_failure(deployment_failures(registry, record["component"]), record)
+    if failure is not None:
+        details["deploymentFailure"] = failure
+    return details
 
 
 def show_build(registry: str, component: str, number: str | None = None) -> Record:
@@ -914,6 +946,24 @@ def missing_only(function: Any, path: str, error: BaseException) -> None:
         raise error
 
 
+def rollback_protections(registry: str, component: str, working: list[Record]) -> set[str]:
+    if Path(registry).resolve() != build_registry().resolve() or not working:
+        return set()
+    from .stable_catalog import installed_number, read_catalog
+
+    home = Path.home()
+    current = installed_number(home, component)
+    if current is None:
+        return set()
+    history = read_catalog(build_registry(home).parent)
+    previous = {row["build"] for row in history["builds"] if row["component"] == component
+                and int(row["build"], 16) < int(current, 16)}
+    failures = deployment_failures(registry, component)
+    restored = next((row["build"] for row in working if row["build"] in previous
+                    and deployment_failure(failures, row) is None), None)
+    return {current, restored} if restored is not None else {current}
+
+
 def prune_protections(registry: str, component: str, working: list[Record],
                       *,
                       schema: SchemaState | None = None) -> set[str]:
@@ -921,6 +971,7 @@ def prune_protections(registry: str, component: str, working: list[Record],
     from .driver_payload import protected_payloads
 
     pinned = protected_payloads(registry, component, [record["build"] for record in working])
+    pinned |= rollback_protections(registry, component, working)
     if component == "arbol" or trunk(component):
         schema = schema if schema is not None else read_schema()
         if schema.pair is None:

@@ -31,11 +31,75 @@ arbol-builds prune arbol-claude-driver --keep 4
 arbol-builds prune --unused
 ```
 
-The default repository is `~/repos/sylvan-stack/readonly/<component>`, and for a Trunk, the component `arbol-trunk/<code name>`, its folder `~/repos/sylvan-stack/readonly/arbol-trunk/trunks/<code name>/`: the clones that always hold the last merged `main` and that nobody edits, never the repositories' own folders, which can hold unmerged edits or another branch (BLD-D18). `build --repo <folder>` selects another checkout. `--registry-dir <folder>` selects another registry; maintenance and selection default to `~/Builds/registries/arbol/`. `--bin-dir <folder>` selects where component launchers go; the default is `~/.local/bin`. Options work before or after the command, as `--name value` or `--name=value`. Use both directory options for builds and place them in a fresh temporary run under `~/Builds`. The installed registry is protected from build output and run release.
+Builds use the shared component checkout by default. Set `build --repo <folder>`
+to select a specific checkout. Set `~/.arbol/build-sources.json` to a JSON map
+of component names to absolute checkout paths to use compatibility sources
+for Builder Manager and CLI builds. An explicit `--repo` takes precedence. Without directory options, `build` allocates
+a private run under `~/Builds/arbol-candidates/<component>/` and prints the
+numbered `buildFolder` path. The tool retains the run for one hour after
+packaging. Active leases protect packaging and promotion from cleanup.
+
+Use `arbol-builds build <component> --stable-candidate` followed by
+`arbol-builds promote <buildFolder>` to install the exact packaged build
+without running tests. Builder Manager uses the same workflow automatically.
+Backend promotion checks the installed database schema. Driver builds that
+require registered driver-state deployment use that deployment workflow.
+Promotion refreshes `~/Builds/registries/stable-builds.json` and preserves
+historical entries. Use `arbol-builds catalog` to refresh it on demand.
+The stable macOS installation schedules `arbol-builds maintenance` every
+five minutes to expire temporary runs and refresh the catalog.
+
+Explicit `--registry-dir` and `--bin-dir` options still select a caller-managed
+run. The installed registry is protected from build output and run release.
+Maintenance and selection default to `~/Builds/registries/arbol/` and
+`~/.local/bin`. Options work before or after the command as `--name value`
+or `--name=value`.
 
 A Build of `arbol` or `arbol-root` is made for one Root: `build --root <identifier>` names it, and the tool writes it as `root` into the record when the build starts, so the build commands and the checks find it there. The build is refused without `--root` for those two and with it for every other component, before a number is reserved. A Root identifier is one lower-case word of letters and digits; the tool does not check that the Root exists. A Trunk's code name is one lower-case word of 1 to 32 letters and digits that starts with a letter and is not `run`, `settle` or `list`. Each Trunk counts its Builds by itself in `builds/arbol-trunk/<code name>/`, and every command takes its name, as in `show arbol-trunk/trivial@4`. A Trunk gets no launcher of its own: the build of any Trunk writes the launcher `arbol-trunk`, which every Trunk shares (RCT-0, below). `list` and `show` choose Root-component defaults as described below; Trunk compatibility selection remains in `arbol-trunk`.
 
+### Codex Driver format 2
+
+Codex Driver uses format 2 for stable delivery. The ordinary stable Build
+command refuses format-1 source. Format-2 preparation can use `--package-only`
+to produce immutable payload inputs for the registered driver-state rollout.
+The shared launcher verifies its provider, the four producer payloads and
+their qualified acceptance records before deployment. Existing Codex
+subscription state is upgraded by the provider under drained, exclusive
+admission. A packaged candidate alone carries no installed admission.
+
+## Roll back a failed stable deployment
+
+Name the failing installed Build and record the observed reason:
+
+```sh
+arbol-builds rollback <component>@<failed-build> --reason "<observed failure>"
+```
+
+The tool checks the active selection and restores the latest eligible earlier
+stable Build. Use `--to <build>` to select a specific earlier stable Build.
+For a rollback already performed, pass the currently installed Build as
+`--to <build>` and add `--already-restored` to record the failure.
+
+The component's registry records the failed Build, exact source commit,
+reason, UTC time and restored Build. `arbol-builds show <component>@<build>`
+and the stable catalog expose `deploymentFailure` separately from package
+results. The tool refuses the same commit when building a stable candidate
+or promoting a prepared candidate of that component. Use a corrective
+commit to resume stable delivery.
+
+Rollback requires a retained stable artifact and compatibility with the
+installed data. Native promotions retain the outgoing signed bundle, and
+Browser promotions retain its outgoing signed launcher and previous image.
+Close guarded Browser sessions before restoring an older release. A
+registered Driver whose state has been migrated needs its guarded
+deployment procedure to restore the matching state.
+
 Each repository describes its own build:
+
+Use `build --package-only` to prepare a temporary candidate with its packaging
+checks. The Build record marks it as package-only. Use the standard signed
+release command for Arbol Browser and the component's promotion procedure
+to install a stable Build.
 
 ```json
 {

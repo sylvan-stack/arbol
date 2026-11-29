@@ -308,9 +308,44 @@ def named_runnable(registry: str, record: Record) -> bool:
         and registered_entry(registry, record) is not None)
 
 
+def deployment_failures(registry: str, component: str) -> dict[str, Record]:
+    """Read component-local deployment refusals, including those recorded before recovery."""
+    path = os.path.join(registry, component, ".failed-deployments.json")
+    try:
+        descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except FileNotFoundError:
+        return {}
+    with os.fdopen(descriptor, "rb") as stream:
+        info = os.fstat(stream.fileno())
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_nlink != 1:
+            raise ValueError(f"Invalid stable deployment ledger for {component}.")
+        document = json.load(stream)
+    if (not isinstance(document, dict) or document.get("schemaVersion") != 1
+            or not isinstance(document.get("builds"), dict)):
+        raise ValueError(f"Invalid stable deployment ledger for {component}.")
+    failures: dict[str, Record] = document["builds"]
+    for build, failure in failures.items():
+        if (BUILD_PATTERN.fullmatch(build) is None or not isinstance(failure, dict)
+                or failure.get("status") != "failed"
+                or not re.fullmatch(r"[0-9a-f]{40}", str(failure.get("sourceCommit")))
+                or not text(failure.get("reason")) or not date(failure.get("failedAt"))
+                or BUILD_PATTERN.fullmatch(str(failure.get("restoredBuild"))) is None):
+            raise ValueError(f"Invalid stable deployment entry for {component} Build {build}.")
+    return failures
+
+
+def deployment_failure(failures: dict[str, Record], record: Record) -> Record | None:
+    return failures.get(record["build"]) or next(
+        (failure for failure in failures.values() if failure["sourceCommit"] == record["source"]["commit"]), None
+    )
+
+
 def default_record(registry: str, records: list[Record]) -> Record | None:
+    if not records:
+        return None
+    failures = deployment_failures(registry, records[0]["component"])
     return next((record for record in records if record["status"] == "working" and layout_fits(record)
-                 and runnable(registry, record)), None)
+                 and deployment_failure(failures, record) is None and runnable(registry, record)), None)
 
 
 def plain(value: object) -> object:
