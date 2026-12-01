@@ -551,7 +551,7 @@ def _maintenance_error() -> None:
 
 
 def _install_fresh(arguments: list[str], provider: Payload) -> Object:
-    from arbol_installation.paths import installation_root
+    from arbol_installation.paths import installation_root, launcher_directory
 
     from .driver_initial_install import install_fresh
 
@@ -577,7 +577,7 @@ def _install_fresh(arguments: list[str], provider: Payload) -> Object:
                 raise Refusal("Use the exact registered arbol cli for fresh Driver installation.")
         else:
             producers[component] = payload
-    routes = {name: Path.home() / "Applications/Arbol/bin" / name for name in COMPONENTS}
+    routes = {name: launcher_directory() / name for name in COMPONENTS}
     root = installation_root() / "driver-state" / session
     directories = {name: root / name.removeprefix("arbol-").removesuffix("-driver") for name in COMPONENTS}
     return install_fresh(registry, provider, producers, session, routes, directories)

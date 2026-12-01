@@ -8,7 +8,13 @@ from pathlib import Path
 from pwd import getpwuid
 from tempfile import mkdtemp
 
-from arbol_installation.paths import build_payload_directory, build_registry, installation_root
+from arbol_installation.paths import (
+    build_payload_directory,
+    build_registry,
+    installation_root,
+    launcher_directory,
+    prepare_private,
+)
 
 from .driver_admission import (
     COMPONENTS,
@@ -21,7 +27,6 @@ from .driver_admission import (
     deployment_mutex,
     fields,
     fresh_install,
-    physical,
     private_directory,
     publish,
     publish_bytes,
@@ -137,18 +142,6 @@ def _verify_gate(registry: Path, provider: Payload, gate_digest: str) -> None:
         raise Refusal("The installed Driver gate does not match the staged cohort.")
 
 
-def _alias(alias: Path, launcher: Path, *, complete: bool) -> None:
-    root = physical(alias.parent)
-    info = root.lstat()
-    if info.st_uid != os.getuid() or info.st_mode & 0o022:
-        raise Refusal("The installed Driver command alias directory is unsafe.")
-    if not _exists(alias) and not complete:
-        alias.symlink_to(launcher)
-        sync_directory(root)
-    if not alias.is_symlink() or os.readlink(alias) != str(launcher):
-        raise Refusal(f"The Driver command alias does not match its installed launcher: {alias}")
-
-
 def install_fresh(registry: Path, provider: Payload, producers: dict[str, Payload], session: str,
                   routes: dict[str, Path], state_paths: dict[str, Path]) -> Object:
     """Stage the installed cohort and open it with one durable group commit."""
@@ -160,7 +153,7 @@ def install_fresh(registry: Path, provider: Payload, producers: dict[str, Payloa
             or set(state_paths) != set(COMPONENTS)):
         raise Refusal("Fresh Driver installation requires the exact packaged provider and all four Drivers.")
     state_root = installation_root(home) / "driver-state" / session
-    route_root = home / "Applications/Arbol/bin"
+    route_root = launcher_directory(home)
     names = [name.removeprefix("arbol-").removesuffix("-driver") for name in COMPONENTS]
     for component, name in zip(COMPONENTS, names, strict=True):
         if (producers[component].component != component or routes[component] != route_root / component
@@ -181,8 +174,7 @@ def install_fresh(registry: Path, provider: Payload, producers: dict[str, Payloa
             _verify_retired(registry, component, producers[component].build)
         if previous is None and (_exists(gate_path) or _exists(shared / "acceptances")
                 or any(_exists(item.folder) for item in authority)
-                or any(driver_route_bytes(route) is not None for route in routes.values())
-                or any(_exists(home / ".local/bin" / name) for name in COMPONENTS)):
+                or any(driver_route_bytes(route) is not None for route in routes.values())):
             raise Refusal("Fresh install requires retired routes and no existing Driver admission.")
 
         sources = {
@@ -274,6 +266,7 @@ def install_fresh(registry: Path, provider: Payload, producers: dict[str, Payloa
             if not complete:
                 for item in authority:
                     locks.callback(os.close, item.lease(exclusive=True))
+                prepare_private(route_root, home)
                 for name in COMPONENTS:
                     desired = (sources[name], 0o755)
                     current = driver_route_bytes(routes[name])
@@ -283,8 +276,6 @@ def install_fresh(registry: Path, provider: Payload, producers: dict[str, Payloa
                         raise Refusal("An installed Driver route differs from this fresh install.")
                 _immutable(gate_path, gate_raw)
             _verify_gate(registry, provider, gate_digest)
-            for name in COMPONENTS:
-                _alias(home / ".local/bin" / name, routes[name], complete=complete)
             for item, row in zip(authority, components, strict=True):
                 component = item.component
                 payload = producers[component]
