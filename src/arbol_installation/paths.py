@@ -1,4 +1,11 @@
-"""Installed paths shared by the Arbol tools and standalone launchers (ARC-5)."""
+"""Installed paths shared by the Arbol tools and standalone launchers (ARC-5).
+
+Every installed program, registry, Build, tool, launcher and app bundle is under `~/.arbol` (ARC-5.12 to
+ARC-5.16): launchers in `bin/`, registries and installed Builds in `builds/`, tools with their runtimes in
+`tools/<tool>/`, app bundles in `apps/` and each tool's private state in `state/<tool>/`. Nothing is created
+in `~/.local`, `~/Applications` or `~/Library/Application Support`. The `legacy_*` places are where the
+installation was before 1 December 2026; only the one-time relocation reads them.
+"""
 
 import os
 import stat
@@ -6,24 +13,87 @@ from pathlib import Path
 
 INSTALLATION_LAYOUT = 2
 EXCHANGE_RUNTIME_COMMAND = "_exchange-runtime"
+BUILDS_TOOL = "arbol-builds"
+
+
+def _account(home: Path | None) -> Path:
+    return Path.home() if home is None else home
 
 
 def installation_root(home: Path | None = None) -> Path:
-    return (Path.home() if home is None else home) / ".arbol"
+    return _account(home) / ".arbol"
+
+
+def launcher_directory(home: Path | None = None) -> Path:
+    """Every Sylvan Stack command; the owner's shell finds them through PATH (ARC-5.14)."""
+    return installation_root(home) / "bin"
+
+
+def builds_directory(home: Path | None = None) -> Path:
+    """The installed Build registries and installed Builds of every component, and the stable catalog."""
+    return installation_root(home) / "builds"
 
 
 def build_registry(home: Path | None = None) -> Path:
-    return (Path.home() if home is None else home) / "Builds/registries/arbol"
+    return builds_directory(home) / "arbol"
+
+
+def stable_payloads(home: Path | None = None) -> Path:
+    """The installed (stable) Builds of the canonical registry, one folder per component and Build."""
+    return builds_directory(home) / "arbol-stable"
+
+
+def native_rollback_archive(home: Path | None = None) -> Path:
+    """The signed bundles kept to roll a native component back, per component and Build."""
+    return builds_directory(home) / "arbol-rollback-apps"
 
 
 def build_payload_directory(
     registry: str | Path, component: str, build: str, *, home: Path | None = None,
 ) -> Path:
-    account = Path.home() if home is None else home
+    account = _account(home)
     root = Path(registry)
     if root.resolve() == build_registry(account).resolve():
-        root = account / ".local/lib/sylvan-stack/arbol/stable"
+        root = stable_payloads(account)
     return root / component / build
+
+
+def tool_directory(tool: str, home: Path | None = None) -> Path:
+    """An installed tool with its pinned runtime."""
+    return installation_root(home) / "tools" / tool
+
+
+def tool_state(tool: str, home: Path | None = None) -> Path:
+    """A tool's private state (ARC-5.13)."""
+    return installation_root(home) / "state" / tool
+
+
+def apps_directory(home: Path | None = None) -> Path:
+    return installation_root(home) / "apps"
+
+
+def app_bundle(name: str, home: Path | None = None) -> Path:
+    return apps_directory(home) / f"{name}.app"
+
+
+def browser_launcher(home: Path | None = None) -> Path:
+    return launcher_directory(home) / "arbol-browser"
+
+
+def browser_support(home: Path | None = None) -> Path:
+    """The Browser's signed images, release receipts, selection and guards."""
+    return apps_directory(home) / "arbol-browser"
+
+
+def browser_mounts(home: Path | None = None) -> Path:
+    """Where the installed Browser images are mounted, one folder per Build."""
+    return browser_support(home) / ".mounted" / "arbol-browser"
+
+
+def standalone_driver_command(component: str, home: Path | None = None) -> Path:
+    """A standalone Driver account helper's command, kept in its tool folder because `bin/<component>` is the
+    Driver gate launcher of the same name."""
+    return tool_directory(component, home) / "bin" / component
 
 
 def postgres_folder(home: Path | None = None) -> Path:
@@ -34,6 +104,23 @@ def database_settings(home: Path | None = None) -> Path:
     return installation_root(home) / "database.json"
 
 
+# The places retired on 1 December 2026 (ARC-D97), read only by scripts/relocate_installation.py.
+def legacy_registries(home: Path | None = None) -> Path:
+    return _account(home) / "Builds/registries"
+
+
+def legacy_library(home: Path | None = None) -> Path:
+    return _account(home) / ".local/lib/sylvan-stack/arbol"
+
+
+def legacy_launchers(home: Path | None = None) -> Path:
+    return _account(home) / "Applications/Arbol/bin"
+
+
+def legacy_aliases(home: Path | None = None) -> Path:
+    return _account(home) / ".local/bin"
+
+
 def prepare_installation(home: Path | None = None) -> None:
     """Create a private installation root or require the existing root to be private."""
     folder = installation_root(home)
@@ -41,3 +128,10 @@ def prepare_installation(home: Path | None = None) -> None:
     info = folder.lstat()
     if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or stat.S_IMODE(info.st_mode) != 0o700:
         raise OSError(f"Arbol's installation directory must be owner-only: {folder}")
+
+
+def prepare_private(folder: Path, home: Path | None = None) -> Path:
+    """Create an owner-only folder inside the private installation root."""
+    prepare_installation(home)
+    folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+    return folder
