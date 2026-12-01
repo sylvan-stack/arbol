@@ -311,11 +311,11 @@ def install_command(arguments: list[str], registry: Path) -> int:
         result = recover_guardians(registry, arguments[1], main_driver=arguments[2], check_only=arguments[3] == "check")
         write_all(1, json_line(result))
         return 0
-    if (len(arguments) == 3 and arguments[0] == "recover-boot" and canonical_uuid(arguments[1])
-            and arguments[2] in ("check", "prepare", "resume", "cancel")):
-        from .driver_boot_recovery import recover_boot
+    if (len(arguments) == 3 and arguments[0] == "recover-custody" and canonical_uuid(arguments[1])
+            and arguments[2] in ("check", "apply")):
+        from .driver_custody_recovery import recover_custody
 
-        write_all(1, json_line(recover_boot(registry, arguments[1], arguments[2])))
+        write_all(1, json_line(recover_custody(registry, arguments[1], arguments[2])))
         return 0
     if (len(arguments) == 2 and arguments[0] in ("recover-guardians", "recover-pending-claude")
             and canonical_uuid(arguments[1])):
@@ -335,7 +335,7 @@ def install_command(arguments: list[str], registry: Path) -> int:
                          "driver-install replace <UUID> [newer stable candidate folders ...], "
                          "driver-install recover-guardians <UUID>, driver-install recover-pending-claude <UUID>, or "
                          "driver-install recover-interrupted-main <UUID> <claude|codex> <check|apply>, or "
-                         "driver-install recover-boot <UUID> check|prepare|resume|cancel.")
+                         "driver-install recover-custody <UUID> check|apply.")
     payloads = register_candidates([Path(argument) for argument in arguments[2:]], registry)
     provider = payloads["arbol"]
     builds = [payloads[component].build for component in COMPONENTS]
