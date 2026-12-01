@@ -286,7 +286,7 @@ def _first_deployment(registry: Path, session: str, action: str, folders: list[P
                    "components": [{"component": row["component"], "epoch": row["epoch"],
                                    "taintSha256": taints[row["component"]]} for row in current["components"]]}
         _validate_receipt(receipt, session)
-        _immutable(receipt_file, canonical(receipt))
+        _immutable(receipt_file, canonical(receipt), limit=RECEIPT_LIMIT)
         return _resume(registry, home, receipt, current, named, authorities, action)
 
 
@@ -380,7 +380,8 @@ def _resume(registry: Path, home: Path, receipt: Object, current: Object, named:
             journal = read(terminated_file, limit=TERMINATED_LIMIT)
         except FileNotFoundError:
             stopped = terminate(collect(registry, authorities, providers))
-            _immutable(terminated_file, canonical({"version": 1, "session": session, "terminated": stopped}))
+            _immutable(terminated_file, canonical({"version": 1, "session": session, "terminated": stopped}),
+                       limit=TERMINATED_LIMIT)
         else:
             fields(journal, "version session terminated")
             if journal["session"] != session or not isinstance(journal["terminated"], list):
