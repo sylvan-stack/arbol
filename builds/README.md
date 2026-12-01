@@ -9,9 +9,11 @@ uv sync --locked --group dev
 uv run --no-sync python scripts/install_builds.py
 ```
 
-The install command puts the tool into `~/.local/bin/.arbol-builds/`, together with `arbol-agents` and the same pinned standalone CPython 3.14.8 that every Build carries (`scripts/python-distribution.json`; the archive is taken from `~/.cache/arbol-driver-build/python` and checked by its SHA-256, or downloaded once). It compiles that Python's standard library and the tool, and writes the program `~/.local/bin/arbol-builds`, which starts the tool with that Python. `--bin-dir /absolute/path` installs into another folder; the path must not contain a space or a `#` and must be short, because both global tools and every launcher name their Python in their first line. Such a folder is refused before anything changes. Installing again stages and compiles the tool, its shared installation package and the agent records tool, replaces each package with rollback if its staging cannot commit, writes the global entry points, and rewrites every launcher already in that folder with the current launcher code, keeping the component and the registry each one serves, launchers written by the earlier Node.js tool included (BLD-D14). Other files there are left as they are. One install runs at a time, and it removes what a stopped install left behind: unpacking and staging folders, and temporary program and launcher files whose writer has ended. A step it is stopped in is undone, including the processes it started. Run the first install, which replaces Node.js launchers, while no component is starting: a Node.js launcher that starts at the moment it is rewritten can fail once with a Node.js error. `bin/arbol-builds` starts the tool from this checkout, with the checkout's development Python; launchers it writes name that Python until the next install rewrites them.
+The install command puts the tool into `~/.arbol/tools/arbol-builds/`, together with `arbol-agents` and the same pinned standalone CPython 3.14.8 that every Build carries (`scripts/python-distribution.json`; the archive is taken from `~/.cache/arbol-driver-build/python` and checked by its SHA-256, or downloaded once). It compiles that Python's standard library and the tool, and writes the programs `~/.arbol/bin/arbol-builds` and `~/.arbol/bin/arbol-agents`, which start the tool with that Python; the maintenance launch agent names only `~/.arbol` paths and logs to `~/.arbol/state/arbol-builds/`. Nothing is written in `~/.local`, `~/Applications` or `~/Library/Application Support` (ARC-5.12 to ARC-5.16). `--bin-dir /absolute/path` installs into another folder, with the tool in its `.arbol-builds/`; the path must not contain a space or a `#` and must be short, because both global tools and every launcher name their Python in their first line. Such a folder is refused before anything changes. Installing again stages and compiles the tool, its shared installation package and the agent records tool, replaces each package with rollback if its staging cannot commit, writes the global entry points, and rewrites every launcher already in that folder with the current launcher code, keeping the component and the registry each one serves, launchers written by the earlier Node.js tool included (BLD-D14). Other files there are left as they are. One install runs at a time, and it removes what a stopped install left behind: unpacking and staging folders, and temporary program and launcher files whose writer has ended. A step it is stopped in is undone, including the processes it started. Run the first install, which replaces Node.js launchers, while no component is starting: a Node.js launcher that starts at the moment it is rewritten can fail once with a Node.js error. `bin/arbol-builds` starts the tool from this checkout, with the checkout's development Python; launchers it writes name that Python until the next install rewrites them.
 
-Installed Build records go in `~/Builds/registries/arbol/`. Stable payloads are installed outside Builds. For an
+Installed Build records go in `~/.arbol/builds/arbol/`, stable payloads in `~/.arbol/builds/arbol-stable/`; `~/Builds` holds
+candidates only. `scripts/relocate_installation.py check|apply` moves an installation made before 1 December 2026
+from `~/Builds/registries/` and `~/.local/lib/sylvan-stack/arbol/` once, in exclusive maintenance. For an
 isolated current trial, set `--registry-dir` and `--bin-dir` to separate
 subdirectories of a fresh private `~/Builds/sylvan-stack/<repo>/<run-id>/`.
 For a disposable trial, use subdirectories of a directory created with
@@ -44,22 +46,22 @@ Use `arbol-builds build <component> --stable-candidate` followed by
 without running tests. Builder Manager uses the same workflow automatically.
 Backend promotion checks the installed database schema. Driver builds that
 require registered driver-state deployment use that deployment workflow.
-Promotion refreshes `~/Builds/registries/stable-builds.json` and preserves
+Promotion refreshes `~/.arbol/builds/stable-builds.json` and preserves
 historical entries. Use `arbol-builds catalog` to refresh it on demand.
 The stable macOS installation schedules `arbol-builds maintenance` every
 five minutes to expire temporary runs and refresh the catalog.
 
 Seqoya Lab, Elma Chat and Willo Station are the one component `arbol-app`
 (BLD-0.34). Its Build holds the three bundles. `promote` installs them
-together to their folders under `~/Applications`, runs the login installer
+together to `~/.arbol/apps/<Name>.app`, runs the login installer
 of Seqoya Lab, and puts all three earlier bundles back when a step fails.
 Arbol Builder Manager is the component `arbol-builder-manager`. Both build
 from the shared checkout of `arbol-app`.
 
 Explicit `--registry-dir` and `--bin-dir` options still select a caller-managed
 run. The installed registry is protected from build output and run release.
-Maintenance and selection default to `~/Builds/registries/arbol/` and
-`~/.local/bin`. Options work before or after the command as `--name value`
+Maintenance and selection default to `~/.arbol/builds/arbol/` and
+`~/.arbol/bin`. Options work before or after the command as `--name value`
 or `--name=value`.
 
 A Build of `arbol` or `arbol-root` is made for one Root: `build --root <identifier>` names it, and the tool writes it as `root` into the record when the build starts, so the build commands and the checks find it there. The build is refused without `--root` for those two and with it for every other component, before a number is reserved. A Root identifier is one lower-case word of letters and digits; the tool does not check that the Root exists. A Trunk's code name is one lower-case word of 1 to 32 letters and digits that starts with a letter and is not `run`, `settle` or `list`. Each Trunk counts its Builds by itself in `builds/arbol-trunk/<code name>/`, and every command takes its name, as in `show arbol-trunk/trivial@4`. A Trunk gets no launcher of its own: the build of any Trunk writes the launcher `arbol-trunk`, which every Trunk shares (RCT-0, below). `list` and `show` choose Root-component defaults as described below; Trunk compatibility selection remains in `arbol-trunk`.
