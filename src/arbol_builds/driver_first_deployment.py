@@ -1,9 +1,10 @@
 """First closed deployment from a candidate provider (DRV-6.28).
 
 When the installed provider predates DRV-6.26 and DRV-6.27, it refuses every
-installation while the cohort carries custody-loss taints. The exact stable
-``arbol`` candidate that implements them runs this deployment once, from its
-own bundled interpreter, against the canonical registry:
+installation while the cohort carries custody-loss taints. The installed
+``arbol-builds`` tool, made from the exact source commit of the stable
+``arbol`` candidate that implements them, runs this deployment once against
+the canonical registry:
 
 ``arbol-builds driver-install first-deployment <UUID> check|apply <five stable candidate folders>``
 
@@ -18,8 +19,8 @@ provider. Driver state directories and native provider files stay in place.
 
 from __future__ import annotations
 
+import json
 import os
-import sys
 from contextlib import ExitStack
 from pathlib import Path
 from pwd import getpwuid
@@ -85,12 +86,30 @@ def _candidate_folders(folders: list[Path]) -> dict[str, Path]:
     return named
 
 
-def _running_candidate(folder: Path) -> None:
-    """This code and its interpreter must come from the exact arbol candidate."""
-    source = Path(__file__).resolve()
-    interpreter = Path(sys.executable).resolve()
-    if not source.is_relative_to(folder) or not interpreter.is_relative_to(folder):
-        raise Refusal("Run the first deployment with the arbol candidate's own bundled arbol-builds.")
+def _installed_tool(folder: Path) -> str:
+    """This code must be the installed arbol-builds tool, made from the candidate's exact source commit.
+
+    The candidate Build packages only the Driver payload, not the ``driver-install``
+    commands, so the tool that ``scripts/install_builds.py`` installed runs them. That
+    installer records the commit in ``.arbol-builds/source.json`` beside the packages.
+    """
+    library = Path(__file__).resolve().parent.parent
+    try:
+        installed = json.loads(read_bytes(library / "source.json", limit=4096))
+        record = json.loads(read_bytes(folder / "build.json", limit=RECEIPT_LIMIT))
+    except (FileNotFoundError, ValueError):
+        raise Refusal("Run the first deployment with the arbol-builds tool installed from the arbol candidate's "
+                      "source commit.") from None
+    candidate = record.get("source") if isinstance(record, dict) else None
+    if not isinstance(candidate, dict):
+        candidate = {}
+    commit = candidate.get("commit")
+    if (not isinstance(installed, dict) or set(installed) != {"version", "commit", "uncommittedChanges"}
+            or installed["uncommittedChanges"] is not False or not isinstance(commit, str)
+            or candidate.get("uncommittedChanges") is not False or installed["commit"] != commit):
+        raise Refusal("Run the first deployment with the arbol-builds tool installed from the arbol candidate's "
+                      "clean source commit.")
+    return commit
 
 
 def _taint_digest(authority: Authority, epoch: str) -> str | None:
@@ -147,7 +166,7 @@ def first_deployment(registry: Path, session: str, action: str, folders: list[Pa
     if registry != build_registry(home) or not canonical_uuid(session) or action not in ("check", "apply"):
         raise Refusal("The first deployment requires the canonical registry and a session UUID.")
     named = _candidate_folders(folders)
-    _running_candidate(named["arbol"])
+    _installed_tool(named["arbol"])
     authorities = [Authority(registry, component) for component in COMPONENTS]
     shared = authorities[0].shared
     folder = shared / "first-deployments"

@@ -8,7 +8,8 @@ from the checked archive, and the packages arbol_builds and arbol_agents, compil
 tools start with that Python. Every launcher already in the folder, written by this tool or by the
 earlier Node.js tool, is written again with the current launcher code, for the same component
 and registry; so is arbol-trunk, the launcher every Trunk shares. Any other file there is left
-as it is.
+as it is. `<folder>/.arbol-builds/source.json` names the source commit the packages came from, and
+whether their inputs had uncommitted changes; `driver-install first-deployment` reads it (DRV-6.28).
 """
 
 from __future__ import annotations
@@ -121,6 +122,25 @@ def runtime(library: Path) -> Path:
     # Bytecode is made here once, so that the tool and the launchers, started with -B, compile nothing.
     run_group([str(python), "-I", "-m", "compileall", "-q", "-j", "0", str(folder / "python/lib/python3.14")])
     return python
+
+
+SOURCE = "source.json"
+# The inputs the installed packages and schema reader are made from.
+SOURCE_INPUTS = ("src", "database", "pyproject.toml", "uv.lock")
+
+
+def installed_source() -> dict[str, object] | None:
+    """The checkout's commit, and whether the installed inputs differ from it; nothing outside git."""
+    def git(*args: str) -> str | None:
+        result = subprocess.run(["git", *args], cwd=ROOT, stdin=subprocess.DEVNULL, capture_output=True,
+                                text=True, check=False, timeout=30)
+        return result.stdout.strip() if result.returncode == 0 else None
+
+    commit = git("rev-parse", "HEAD")
+    changes = git("status", "--porcelain", "--", *SOURCE_INPUTS)
+    if commit is None or changes is None or not re.fullmatch(r"[0-9a-f]{40}", commit):
+        return None
+    return {"version": 1, "commit": commit, "uncommittedChanges": changes != ""}
 
 
 def install_package(library: Path, python: Path, name: str) -> None:
@@ -287,9 +307,14 @@ def install(args: list[str]) -> dict[str, object]:
                                                             or not alive(int(temporary["pid"]))):
                 leftover.unlink(missing_ok=True)
         python = runtime(library)
+        source = installed_source()
+        # No record outlives the packages it describes: a stopped install leaves none.
+        (library / SOURCE).unlink(missing_ok=True)
         install_schema_reader(library, python)
         for name in PACKAGES:
             install_package(library, python, name)
+        if source is not None:
+            atomic_write(str(library / SOURCE), (json.dumps(source, sort_keys=True) + "\n").encode(), 0o644)
         program = folder / "arbol-builds"
         agents_program = folder / "arbol-agents"
         for path, module in ((program, "arbol_builds"), (agents_program, "arbol_agents")):
