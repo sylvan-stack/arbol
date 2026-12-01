@@ -10,7 +10,7 @@ from pathlib import Path
 
 from arbol_installation.admission import GENERATION_ENV, Admission, AdmissionRefusal, runtime_folder
 from arbol_installation.exchange_release import writer_version
-from arbol_installation.paths import INSTALLATION_LAYOUT, build_payload_directory, build_registry
+from arbol_installation.paths import INSTALLATION_LAYOUT, build_payload_directory, build_registry, launcher_directory
 
 from .launcher import (
     BUILD_PATTERN,
@@ -182,7 +182,7 @@ def schema_view(schema: SchemaState) -> dict[str, object]:
 
 
 def installed_trunks() -> dict[str, tuple[Path, Record]]:
-    directory = Path.home() / "Applications/Arbol/bin"
+    directory = launcher_directory()
     prefix = "arbol-trunk-"
     marker = b"# arbol-installed-trunk "
     result = {}

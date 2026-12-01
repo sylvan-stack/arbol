@@ -13,6 +13,7 @@ from contextlib import contextmanager, suppress
 from pathlib import Path
 
 from arbol_installation.build_output import attached_paths, contains_path, remove_run
+from arbol_installation.paths import apps_directory, launcher_directory, legacy_aliases, legacy_launchers
 
 DIRECTORY = "arbol-candidates"
 RUN_NAME = re.compile(r"candidate-[a-z0-9_]{8}")
@@ -107,7 +108,9 @@ def open_build_paths(home: Path) -> set[Path]:
             own_files = line == own_process
         elif not own_files and line.startswith("n/"):
             paths.add(Path(line[1:]))
-    for directory in (home / "Applications", home / ".local/bin", home / "Applications/Arbol/bin"):
+    # The retired places stay in the scan until the one-time relocation has emptied them.
+    for directory in (launcher_directory(home), apps_directory(home), legacy_launchers(home), legacy_aliases(home),
+                      home / "Applications"):
         paths.update(entry.resolve() for entry in directory.glob("*") if entry.is_symlink())
     return paths
 

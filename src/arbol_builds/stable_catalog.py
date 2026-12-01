@@ -12,6 +12,15 @@ from collections.abc import Iterator
 from datetime import UTC, datetime
 from pathlib import Path
 
+from arbol_installation.paths import (
+    browser_launcher,
+    browser_support,
+    builds_directory,
+    launcher_directory,
+    prepare_installation,
+    stable_payloads,
+)
+
 from .config import NATIVE_APPLICATIONS, bundle_info, native_bundle
 from .launcher import Record, deployment_failures, read_records
 from .service import atomic_write, components_in
@@ -55,7 +64,7 @@ def _arbol_installed(home: Path, component: str, payloads: Path) -> str | None:
         version = int(info.get("CFBundleVersion", "0"))
         return format(version, "x") if version > 0 else None
 
-    launcher = home / "Applications/Arbol/bin" / component.replace("/", "-")
+    launcher = launcher_directory(home) / component.replace("/", "-")
     if launcher.is_symlink() or not launcher.is_file() or not os.access(launcher, os.X_OK):
         return None
     with launcher.open() as stream:
@@ -135,12 +144,12 @@ def installed_number(home: Path, component: str) -> str | None:
 
         selected = installed_browser_selection(home)
         return selected["build"] if selected is not None else None
-    return _arbol_installed(home, component, home / ".local/lib/sylvan-stack/arbol/stable")
+    return _arbol_installed(home, component, stable_payloads(home))
 
 
 def _installed(home: Path, registries: Path) -> Iterator[tuple[Record, Record]]:
     arbol_registry = str(registries / "arbol")
-    arbol_payloads = home / ".local/lib/sylvan-stack/arbol/stable"
+    arbol_payloads = stable_payloads(home)
     from .driver_admission import fresh_install
     from .driver_payload import _registered_payload, verify_gate
 
@@ -171,7 +180,7 @@ def _installed(home: Path, registries: Path) -> Iterator[tuple[Record, Record]]:
             raise ValueError(f"Missing registry record for installed {component} Build {build}.")
         yield _entry(component, build, record), record
 
-    mycel = home / "Applications/Mycel/bin/mycel"
+    mycel = launcher_directory(home) / "mycel"
     if mycel.is_file():
         result = subprocess.check_output([mycel, "info"], stdin=subprocess.DEVNULL, timeout=15)
         build = _record_name(json.loads(result).get("build"), _NUMBER)
@@ -180,8 +189,8 @@ def _installed(home: Path, registries: Path) -> Iterator[tuple[Record, Record]]:
             raise ValueError("The installed Mycel Build record has a different number.")
         yield _entry("mycel", build, record), record
 
-    browser = home / "Applications/Arbol Browser/bin/arbol-browser"
-    support = home / ".local/lib/sylvan-stack/arbol-browser"
+    browser = browser_launcher(home)
+    support = browser_support(home)
     selection = support / "selected.json"
     if browser.is_file() and selection.is_file():
         if (support / "install-transaction.json").exists():
@@ -205,7 +214,8 @@ def _key(row: Record) -> tuple[str, str]:
 
 
 def refresh(home: Path) -> Path:
-    registries = home / "Builds/registries"
+    registries = builds_directory(home)
+    prepare_installation(home)
     registries.mkdir(parents=True, mode=0o700, exist_ok=True)
     if registries.resolve(strict=True) != registries:
         raise ValueError("The stable registry must be a physical directory.")

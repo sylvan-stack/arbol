@@ -25,7 +25,14 @@ from typing import TYPE_CHECKING, Any
 
 from arbol_installation.admission import Admission, AdmissionRefusal, runtime_folder
 from arbol_installation.build_output import unseal_directories
-from arbol_installation.paths import build_payload_directory, build_registry, prepare_installation
+from arbol_installation.paths import (
+    browser_launcher,
+    build_payload_directory,
+    build_registry,
+    launcher_directory,
+    prepare_installation,
+)
+from arbol_installation.paths import browser_support as installed_browser_support
 
 from .config import Locations, check_stable_driver_format, default_repository, description, load_json, selected_checks
 from .launcher import (
@@ -223,7 +230,7 @@ def browser_release_allocation(paths: Locations, source: dict[str, Any],
 
 
 def browser_support(home: Path) -> Path:
-    return home / ".local/lib/sylvan-stack/arbol-browser"
+    return installed_browser_support(home)
 
 
 def browser_private_directory(path: Path) -> None:
@@ -328,7 +335,7 @@ def installed_browser_selection(home: Path) -> Record | None:
     build = selected["build"]
     receipt = browser_release_receipt(home, build)
     image = support / "images" / f"{build}.dmg"
-    launcher = home / "Applications/Arbol Browser/bin/arbol-browser"
+    launcher = browser_launcher(home)
     if (selected["imageSha256"] != receipt["imageSha256"]
             or browser_file_digest(image, 1073741824) != receipt["imageSha256"]
             or browser_file_digest(launcher, 67108864, 0o755) != receipt["launcherSha256"]):
@@ -1057,7 +1064,7 @@ def prune_admitted(registry: str, component: str, keep: int, *, bin_dir: str | N
 
     dynamic = trunk(component) or shared_runtime(component)
     schema = read_schema() if dynamic or component == "arbol" else None
-    paths = Locations(registry, bin_dir or str(Path.home() / ".local/bin"))
+    paths = Locations(registry, bin_dir or str(launcher_directory()))
 
     def change() -> dict[str, Any]:
         working = [record for record in read_records(registry, component)

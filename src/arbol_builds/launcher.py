@@ -22,7 +22,13 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-from arbol_installation.paths import INSTALLATION_LAYOUT, build_payload_directory, build_registry
+from arbol_installation.paths import (
+    INSTALLATION_LAYOUT,
+    app_bundle,
+    browser_launcher,
+    build_payload_directory,
+    build_registry,
+)
 
 type Record = dict[str, Any]
 
@@ -279,8 +285,7 @@ def registered_entry(registry: str, record: Record) -> str | None:
     if (record["component"] != "arbol-app"
             or os.path.realpath(registry) != os.path.realpath(build_registry())):
         return executable_entry(folder, entry)
-    applications = os.path.expanduser("~/Applications/Seqoya Lab")
-    bundle = os.path.join(applications, "Seqoya Lab.app")
+    bundle = str(app_bundle("Seqoya Lab"))
     if (record["status"] != "working" or entry != "Seqoya Lab.app/Contents/MacOS/Seqoya Lab"
             or os.path.realpath(bundle) != bundle):
         return None
@@ -491,7 +496,7 @@ def launch(registry: str, component: str, args: list[str], *, schema: tuple[int,
         if component == "arbol-browser":
             home = Path(pwd.getpwuid(os.getuid()).pw_dir)
             if os.path.abspath(registry) == str(build_registry(home)):
-                stable_entry = str(home / "Applications/Arbol Browser/bin/arbol-browser")
+                stable_entry = str(browser_launcher(home))
                 signal.signal(signal.SIGPIPE, signal.SIG_DFL)
                 signal.signal(signal.SIGXFSZ, signal.SIG_DFL)
                 os.execv(stable_entry, [stable_entry, *args])

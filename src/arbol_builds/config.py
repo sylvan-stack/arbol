@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, NamedTuple
 
-from arbol_installation.paths import build_registry, installation_root
+from arbol_installation.paths import app_bundle, build_registry, installation_root, launcher_directory
 
 from .launcher import (
     COMPONENT_PATTERN,
@@ -63,7 +63,7 @@ class Locations:
 
 def locations() -> Locations:
     home = Path.home()
-    return Locations(str(build_registry(home)), str(home / ".local/bin"))
+    return Locations(str(build_registry(home)), str(launcher_directory(home)))
 
 
 def component_name(name: str) -> str:
@@ -116,7 +116,7 @@ def default_repository(component: str) -> str:
 
 def native_bundles(home: Path, component: str) -> list[Path]:
     """Where the component's bundles are installed, in the order of NATIVE_APPLICATIONS."""
-    return [home / "Applications" / bundle.name / f"{bundle.name}.app" for bundle in NATIVE_APPLICATIONS[component]]
+    return [app_bundle(bundle.name, home) for bundle in NATIVE_APPLICATIONS[component]]
 
 
 def native_bundle(home: Path, component: str) -> Path:
