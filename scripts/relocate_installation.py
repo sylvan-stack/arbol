@@ -17,17 +17,27 @@ Driver gate launchers stay where they are: `arbol-builds driver-install first-de
 the new ones into ~/.arbol/bin. Mycel's registry, the Browser, the apps and the launch agents are
 moved by their own steps of the delivery; the old folders are archived, not removed, here.
 
-`check` changes nothing and says what `apply` would do. Both refuse unless the installation is
-in exclusive maintenance (the writer-admission state is `exclusive`, ARC-4.4), its admission locks
-can be held exclusively, the arbol-builds maintenance agent is not loaded, no installed Build is in
-use and every move stays on one volume. `apply` resumes after an interruption: a move whose source
-is gone and whose destination exists is done. It ends by running `arbol-builds list` and
-`arbol-builds show arbol` from ~/.arbol/bin and reports their answers.
+`apply` runs its own maintenance window (ARC-5.17). With the backend and the apps stopped, it
+closes admission and freezes the installation through the backend's drain operations (no open
+Exchange, no writer connection, ARC-4.4), reads the database schema, makes the moves under the
+exclusive admission lease, verifies them through `arbol-builds list` and `arbol-builds show arbol`
+from ~/.arbol/bin, and reopens admission on the unchanged release. The reopen checks that release
+against its release record in the Mercury archive and the schema against the one read before the
+moves. `apply` resumes after an interruption: it takes up the open maintenance session, and a move
+whose source is gone and whose destination exists is done. A failure leaves admission closed, and
+running `apply` again continues from there.
+
+`check` changes nothing and says what `apply` would do: the admission phase, the release record it
+would reopen on, the moves and the launchers. Both refuse unless the admission locks can be held
+exclusively, the arbol-builds maintenance agent is not loaded, no installed Build is in use, every
+move stays on one volume and the recorded release has a verified record on Mercury.
 """
 
 from __future__ import annotations
 
+import asyncio
 import fcntl
+import hashlib
 import json
 import os
 import re
@@ -36,14 +46,26 @@ import sys
 from collections.abc import Iterator
 from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
+from importlib import import_module
 from pathlib import Path
+from typing import Any
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "database"))
 from install_builds import served, tool_library, write_programs  # noqa: E402
 
+from arbol_backend.exchange_context import Context  # noqa: E402
+from arbol_backend.exchange_drain import begin_maintenance, freeze, inspect_database, reopen  # noqa: E402
+from arbol_backend.model import identity  # noqa: E402
 from arbol_builds.launcher import DRIVER_LAUNCHER_MARK, json_line, write_all  # noqa: E402
 from arbol_builds.service import atomic_write, shebang, write_launcher  # noqa: E402
-from arbol_installation.admission import exclusive_layout_lease, read_state, runtime_folder  # noqa: E402
+from arbol_installation.admission import (  # noqa: E402
+    State,
+    directory,
+    exclusive_layout_lease,
+    read_state,
+    runtime_folder,
+)
 from arbol_installation.paths import (  # noqa: E402
     BUILDS_TOOL,
     build_registry,
@@ -65,6 +87,11 @@ LAUNCHER_LIMIT = 1024 * 1024
 # Written by write_programs, never copied: the old ones only pass through to the old tool.
 PROGRAMS = ("arbol-builds", "arbol-agents")
 RETIRED = (b"/.local/", b"/Applications/", b"/Builds/registries")
+# The recovery tools in database/ load by module name, as the qualification tools load them.
+ARCHIVE: Any = import_module("archive_volume")
+RECOVERY: Any = import_module("recovery_release")
+BUILD = re.compile(r"[0-9a-z]{1,16}")
+DIGEST = re.compile(r"[0-9a-f]{64}")
 
 
 @dataclass(frozen=True)
@@ -123,18 +150,74 @@ def agent_loaded() -> bool:
     return result.returncode == 0
 
 
+def admission(runtime: Path) -> State:
+    with directory(runtime) as folder:
+        return read_state(folder)
+
+
 @contextmanager
-def exclusive_maintenance() -> Iterator[None]:
-    """The installation's writer admission held exclusively, in an exclusive maintenance session."""
+def exclusive_admission(session: str | None) -> Iterator[None]:
+    """The installation's writer admission held exclusively; with a session, frozen by that session."""
     runtime = runtime_folder()
     try:
         with exclusive_layout_lease(runtime) as lease:
-            phase = read_state(lease.require(runtime)).phase
-            if phase != "exclusive":
-                raise ValueError(f"Start exclusive maintenance first; the installation's admission is {phase}.")
+            current = read_state(lease.require(runtime))
+            if session is not None and (current.phase != "exclusive" or current.session != session):
+                raise ValueError(f"The installation's admission is {current.phase}, not frozen by this relocation.")
             yield
     except BlockingIOError:
-        raise ValueError("A writer or operator holds the installation's admission; stop it first.") from None
+        raise ValueError("A writer or operator holds the installation's admission; stop the backend and the apps "
+                         "first.") from None
+
+
+def release_record(release: str | None) -> Path:
+    """The verified release record on Mercury that the reopen checks the recorded release against."""
+    if release is None or DIGEST.fullmatch(release) is None:
+        raise ValueError("The installation records no release to reopen on.")
+    archive = ARCHIVE.require_archive()
+    for record in sorted(Path(ARCHIVE.BACKUPS).glob("*/*/release.json")):
+        try:
+            if record.is_symlink() or not record.is_file():
+                continue
+            with record.open("rb") as stream:
+                if hashlib.file_digest(stream, "sha256").hexdigest() != release:
+                    continue
+            RECOVERY.verify_release(record.parent, release, archive=archive)
+            return Path(record.parent)
+        except (OSError, ValueError):
+            continue
+    raise ValueError(f"No verified release record on Mercury matches the installation's release {release}.")
+
+
+def reopen_check(folder: Path, release: str) -> str:
+    return str(RECOVERY.verify_release(folder, release, archive=ARCHIVE.require_archive())[1])
+
+
+def tool_json(program: Path, arguments: list[str]) -> dict[str, object]:
+    result = subprocess.run([str(program), *arguments], stdin=subprocess.DEVNULL, capture_output=True,
+                            timeout=60, check=False)
+    try:
+        answer = json.loads(result.stdout.decode("utf-8", "replace").strip().splitlines()[-1])
+    except (IndexError, ValueError):
+        answer = {"error": {"code": "unreadable", "message": result.stderr.decode("utf-8", "replace")[-2000:]}}
+    if result.returncode or not isinstance(answer, dict) or "error" in answer:
+        raise ValueError(f"arbol-builds {' '.join(arguments)} failed: {answer}")
+    return answer
+
+
+def backend_package(home: Path, program: Path, payloads: Path) -> Path:
+    """The selected Arbol backend Build, whose identity names the runtime folder and the database."""
+    build = tool_json(program, ["show", "arbol"]).get("build")
+    if not isinstance(build, str) or BUILD.fullmatch(build) is None:
+        raise ValueError("arbol-builds did not name the selected Arbol Build.")
+    package = payloads / "arbol" / build
+    if not (package / "arbol-build.json").is_file():
+        raise ValueError(f"The selected Arbol Build is missing: {package}")
+    return package
+
+
+def backend_context(home: Path, package: Path) -> Context:
+    return Context(identity(package, {}, home=home))
 
 
 def hold(stack: ExitStack, path: Path, what: str) -> None:
@@ -267,19 +350,8 @@ def write_launchers(home: Path, rows: list[dict[str, str]]) -> None:
 
 def verify(home: Path) -> dict[str, object]:
     """The relocated installation through its normal commands."""
-    program = str(launcher_directory(home) / "arbol-builds")
-    answers: dict[str, object] = {}
-    for name, arguments in (("list", ["list"]), ("show", ["show", "arbol"])):
-        result = subprocess.run([program, *arguments], stdin=subprocess.DEVNULL, capture_output=True,
-                                timeout=60, check=False)
-        try:
-            answer = json.loads(result.stdout.decode("utf-8", "replace").strip().splitlines()[-1])
-        except (IndexError, ValueError):
-            answer = {"error": {"code": "unreadable", "message": result.stderr.decode("utf-8", "replace")[-2000:]}}
-        if result.returncode or (isinstance(answer, dict) and "error" in answer):
-            raise ValueError(f"arbol-builds {' '.join(arguments)} failed after the relocation: {answer}")
-        answers[name] = answer
-    return answers
+    program = launcher_directory(home) / "arbol-builds"
+    return {name: tool_json(program, arguments) for name, arguments in (("list", ["list"]), ("show", ["show", "arbol"]))}
 
 
 def relocate(action: str) -> dict[str, object]:
@@ -288,7 +360,23 @@ def relocate(action: str) -> dict[str, object]:
     home = Path.home()
     if agent_loaded():
         raise ValueError(f"Stop the arbol-builds maintenance agent first: launchctl bootout gui/{os.getuid()}/{AGENT}")
-    with exclusive_maintenance(), ExitStack() as stack:
+    runtime = runtime_folder()
+    before = admission(runtime)
+    release = before.release
+    record = release_record(release)
+    assert release is not None
+    session: str | None = None
+    schema: dict[str, int] | None = None
+    if action == "apply":
+        # Close and freeze through the backend's own operations, outside the lease that the moves hold.
+        done = all(state(move) != "pending" for move in moves(home))
+        program = launcher_directory(home) / "arbol-builds" if done else legacy_library(home) / "bin/arbol-builds"
+        context = backend_context(home, backend_package(home, program, stable_payloads(home) if done
+                                                        else legacy_library(home) / "stable"))
+        session = begin_maintenance(before.source, runtime=runtime)
+        freeze(context, before.source, session)
+        schema = asyncio.run(inspect_database(context, before.source, idle=True))
+    with exclusive_admission(session), ExitStack() as stack:
         planned = [(move, state(move)) for move in moves(home)]
         hold_installation(stack, home, planned)
         for move, status in planned:
@@ -297,6 +385,8 @@ def relocate(action: str) -> dict[str, object]:
         rows = plan_launchers(home)
         report: dict[str, object] = {
             "action": action,
+            "admission": before.phase,
+            "release": {"digest": release, "record": str(record)},
             "moves": [{"name": move.name, "from": str(move.source), "to": str(move.destination), "state": status}
                       for move, status in planned],
             "launchers": rows,
@@ -310,6 +400,12 @@ def relocate(action: str) -> dict[str, object]:
                 rename(move, home)
         write_launchers(home, rows)
     report["verified"] = verify(home)
+    assert session is not None and schema is not None
+    reopened = backend_context(home, backend_package(home, launcher_directory(home) / "arbol-builds",
+                                                     stable_payloads(home)))
+    reopen(reopened, before.source, session, release=release, schema=schema,
+           verify_release=lambda: reopen_check(record, release))
+    report["reopened"] = {"admission": admission(runtime).phase, "release": release, "schema": schema}
     report["next"] = ("Run driver-install first-deployment for the Driver gates, install_builds.py for the "
                       "maintenance agent, then archive ~/Applications/Arbol, ~/.local/lib/sylvan-stack/arbol and "
                       "the ~/.local/bin links.")
@@ -323,7 +419,15 @@ def main() -> int:
         write_all(1, json_line(relocate(sys.argv[1])))
         return 0
     except Exception as error:
-        write_all(1, json_line({"error": {"code": "relocation_failed", "message": str(error)}}))
+        message = str(error)
+        if os.path.lexists(runtime_folder()):
+            try:
+                phase = admission(runtime_folder()).phase
+            except (OSError, ValueError):
+                phase = "unreadable"
+            if phase != "normal":
+                message += f" Admission stays {phase}; run apply again to continue."
+        write_all(1, json_line({"error": {"code": "relocation_failed", "message": message}}))
         return 1
 
 
