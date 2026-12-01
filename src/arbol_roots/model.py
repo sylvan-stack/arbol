@@ -9,6 +9,7 @@ from arbol_builds.launcher import BUILD_PATTERN, Record, date, milliseconds, roo
 from arbol_builds.pruning import retained_roots
 from arbol_builds.roots import current_root, valid_root
 from arbol_builds.service import atomic_write, json_text
+from arbol_installation.paths import build_registry
 
 
 class Refused(Exception):
@@ -36,7 +37,7 @@ def places(options: dict[str, str]) -> Places:
 
     return Places(home, path("--roots-dir", home / "Library/Application Support/Arbol/roots"),
                   path("--settings-dir", home / ".arbol/roots"),
-                  path("--registry-dir", home / "Library/Application Support/Arbol/builds"),
+                  path("--registry-dir", build_registry(home)),
                   path("--database-config", home / ".arbol/database.json"),
                   options.get("--psql", "psql"), options.get("--security", "/usr/bin/security"))
 

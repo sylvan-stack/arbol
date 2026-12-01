@@ -1,4 +1,8 @@
-"""Install one sealed, numbered standalone account Driver alongside the registered cohort."""
+"""Install one sealed, numbered standalone account Driver alongside the registered cohort.
+
+The Driver goes in ~/.arbol/tools/<component>/<build> and its command in ~/.arbol/tools/<component>/bin/, beside
+the gate launcher ~/.arbol/bin/<component> of the same name (ARC-5.12, ARC-5.14).
+"""
 
 from __future__ import annotations
 
@@ -15,8 +19,9 @@ from pwd import getpwuid
 
 from arbol_builds.driver_admission import private_directory
 from arbol_builds.driver_payload import load
+from arbol_installation.paths import standalone_driver_command, tool_directory
 
-NAMES = {"arbol-pi-driver": "Arbol Pi Driver", "arbol-mimo-driver": "Arbol MiMo Driver"}
+NAMES = ("arbol-pi-driver", "arbol-mimo-driver")
 MARKER = "# standalone Arbol account driver"
 
 
@@ -31,10 +36,10 @@ def install(candidate: Path) -> tuple[str, Path]:
     if payload.descriptor["source"]["commit"] != record["source"]["commit"]:
         raise ValueError("The sealed payload and Build record identify different source.")
     home = Path(getpwuid(os.getuid()).pw_dir)
-    library = home / ".local/lib/sylvan-stack" / (component + "-accounts")
+    library = tool_directory(component, home)
     library.mkdir(parents=True, exist_ok=True, mode=0o700)
     private_directory(library)
-    route = home / "Applications" / NAMES[component] / "bin" / component
+    route = standalone_driver_command(component, home)
     route.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     private_directory(route.parent)
     target = library / build

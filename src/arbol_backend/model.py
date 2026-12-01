@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, cast
 
 from arbol_installation.admission import runtime_folder
-from arbol_installation.paths import INSTALLATION_LAYOUT, installation_root
+from arbol_installation.paths import INSTALLATION_LAYOUT, installation_root, launcher_directory
 
 if TYPE_CHECKING:
     from arbol_import.readers.form import Tool
@@ -207,7 +207,7 @@ def identity(package: Path, options: dict[str, str], *, home: Path | None = None
     if len(os.fsencode(folder / "backend.sock")) > 103:
         raise Refused("invalid_input", "The backend socket path exceeds 103 bytes.")
     return Identity(
-        number, folder, path("--bin-dir", home / ".local/bin"),
+        number, folder, path("--bin-dir", launcher_directory(home)),
         path("--settings-dir", installation_root(home) if folder == installed else folder / "settings"),
         options.get("--database"), home, package,
         compatibility, bool(options.keys() & ISOLATION),

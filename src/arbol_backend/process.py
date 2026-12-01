@@ -18,7 +18,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, BinaryIO
 
-from arbol_installation.paths import EXCHANGE_RUNTIME_COMMAND
+from arbol_installation.paths import EXCHANGE_RUNTIME_COMMAND, standalone_driver_command
 
 from .bridge import BRIDGE_VERSION, constant, finite, pairs
 from .database import configured_target, current_lease, explicit_target
@@ -35,14 +35,13 @@ START_SECONDS = 12.0
 READY_MAX = 4096
 
 
-STANDALONE_DRIVERS = {"codex": "Codex", "pi": "Pi", "mimo": "MiMo"}
+STANDALONE_DRIVERS = {"codex", "pi", "mimo"}
 
 
 def standalone_driver_route(identity: Identity, driver: str) -> Path | None:
-    name = STANDALONE_DRIVERS.get(driver)
-    if identity.fixture or name is None:
+    if identity.fixture or driver not in STANDALONE_DRIVERS:
         return None
-    route = identity.home / "Applications" / f"Arbol {name} Driver" / "bin" / f"arbol-{driver}-driver"
+    route = standalone_driver_command(f"arbol-{driver}-driver", identity.home)
     return route if route.is_file() else None
 
 

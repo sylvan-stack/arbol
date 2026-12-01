@@ -12,6 +12,7 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from arbol_builds.service import installed_browser_selection
+from arbol_installation.paths import browser_launcher
 
 from .bridge import constant, finite, pairs
 from .model import Identity, Refused
@@ -67,7 +68,7 @@ def record(value: Any, *, listing: bool = False) -> BrowserProfile:
 class BrowserCommands:
     def __init__(self, identity: Identity) -> None:
         self.identity = identity
-        self.launcher = identity.home / "Applications/Arbol Browser/bin/arbol-browser"
+        self.launcher = browser_launcher(identity.home)
 
     async def list(self, profile: str | None = None) -> dict[str, BrowserProfile]:
         if profile is not None and PROFILE.fullmatch(profile) is None:

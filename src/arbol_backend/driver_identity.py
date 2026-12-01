@@ -18,7 +18,7 @@ from arbol_builds.driver_admission import (
 )
 from arbol_builds.driver_payload import registered, verify_acceptance, verify_gate
 from arbol_builds.service import driver_route_bytes
-from arbol_installation.paths import build_registry, installation_root
+from arbol_installation.paths import build_registry, installation_root, launcher_directory
 
 from .bridge import constant, finite, pairs
 from .model import Identity, Refused
@@ -73,7 +73,7 @@ def selection(identity: Identity, driver: str) -> DriverSelection | StandaloneDr
     if (installed is None or installed["phase"] != "complete" or installed["gateSha256"] != gate.digest
             or installed["registrySha256"] != sha256(canonical(authority.identity))):
         raise unavailable()
-    route = identity.home / "Applications/Arbol/bin" / component
+    route = launcher_directory(identity.home) / component
     state = installation_root(identity.home) / "driver-state" / installed["session"] / driver
     row = next((item for item in installed["components"] if item["component"] == component), None)
     gate_row = next((item for item in gate.document["components"] if item["component"] == component), None)

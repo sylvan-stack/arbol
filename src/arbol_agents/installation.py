@@ -15,6 +15,8 @@ from dataclasses import replace
 from pathlib import Path
 from xml.parsers.expat import ExpatError
 
+from arbol_installation.paths import launcher_directory
+
 from .codex import CodexTrust, codex_command, login_command, login_environment
 from .hooks import EVENTS
 from .kimi_config import KimiHooks
@@ -36,7 +38,7 @@ def paths() -> dict[str, Path]:
 
 
 def editor(tool: str, snapshot: SettingsFile) -> JsonHooks | KimiHooks:
-    launcher = shlex.quote(str(Path.home() / ".local" / "bin" / "arbol-agents"))
+    launcher = shlex.quote(str(launcher_directory() / "arbol-agents"))
     command = f"{launcher} hook {tool}"
     if tool == "kimi-code":
         return KimiHooks(snapshot, command, EVENTS[tool])
