@@ -91,9 +91,16 @@ def browser_mounts(home: Path | None = None) -> Path:
 
 
 def standalone_driver_command(component: str, home: Path | None = None) -> Path:
-    """A standalone Driver account helper's command, kept in its tool folder because `bin/<component>` is the
-    Driver gate launcher of the same name."""
-    return tool_directory(component, home) / "bin" / component
+    """A standalone Driver's command: `arbol-codex-driver-standalone` for the whole standalone Codex Driver, and
+    `<component>-accounts` for the MiMo and Pi account helpers, since `bin/<component>` is the Driver gate. Their
+    Builds are in `tools/<component>/<build>/`."""
+    suffix = "-standalone" if component == "arbol-codex-driver" else "-accounts"
+    return launcher_directory(home) / (component + suffix)
+
+
+def native_pi(home: Path | None = None) -> Path:
+    """The Native Pi runtime the Pi account helper puts first on PATH."""
+    return tool_directory("arbol-pi-driver", home) / "native-pi"
 
 
 def postgres_folder(home: Path | None = None) -> Path:

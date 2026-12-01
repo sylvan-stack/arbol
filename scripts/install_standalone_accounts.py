@@ -1,7 +1,8 @@
 """Install one sealed, numbered standalone account Driver alongside the registered cohort.
 
-The Driver goes in ~/.arbol/tools/<component>/<build> and its command in ~/.arbol/tools/<component>/bin/, beside
-the gate launcher ~/.arbol/bin/<component> of the same name (ARC-5.12, ARC-5.14).
+The Driver goes in ~/.arbol/tools/<component>/<build> and its command is ~/.arbol/bin/<component>-accounts,
+beside the gate launcher ~/.arbol/bin/<component>; Native Pi is ~/.arbol/tools/arbol-pi-driver/native-pi
+(ARC-5.12, ARC-5.14).
 """
 
 from __future__ import annotations
@@ -19,7 +20,7 @@ from pwd import getpwuid
 
 from arbol_builds.driver_admission import private_directory
 from arbol_builds.driver_payload import load
-from arbol_installation.paths import standalone_driver_command, tool_directory
+from arbol_installation.paths import native_pi, prepare_private, standalone_driver_command, tool_directory
 
 NAMES = ("arbol-pi-driver", "arbol-mimo-driver")
 MARKER = "# standalone Arbol account driver"
@@ -40,7 +41,7 @@ def install(candidate: Path) -> tuple[str, Path]:
     library.mkdir(parents=True, exist_ok=True, mode=0o700)
     private_directory(library)
     route = standalone_driver_command(component, home)
-    route.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    prepare_private(route.parent, home)
     private_directory(route.parent)
     target = library / build
     fd = os.open(library / ".install.lock", os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
@@ -67,7 +68,7 @@ def install(candidate: Path) -> tuple[str, Path]:
             launcher = Path(scratch) / component
             environment = ""
             if component == "arbol-pi-driver":
-                native = route.parent.parent / "Native Pi"
+                native = native_pi(home)
                 native_path = f"{native / 'node_modules/.bin'}:{native / 'node-bin'}"
                 environment = f'export PATH={shlex.quote(native_path)}:"$PATH"\n'
             launcher.write_text(f'#!/bin/sh\n{MARKER}\n{environment}exec {command} "$@"\n')
