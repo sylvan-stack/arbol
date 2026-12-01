@@ -20,7 +20,7 @@ import sys  # noqa: F401  (the line arbol-builds appends calls sys.exit)
 import time
 from collections.abc import Callable
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
 from arbol_installation.paths import (
     INSTALLATION_LAYOUT,
@@ -47,6 +47,30 @@ RESERVED_CODE_NAMES = ("imported",)
 ROOT_COMPONENTS = ("arbol", "arbol-root")
 ROOT_PATTERN = re.compile(r"[a-z0-9]+")
 STATUSES = ("building", "failed", "working", "withdrawn")
+APP = "arbol-app"
+BUILDER_MANAGER = "arbol-builder-manager"
+BUILDER_TITLE = "Arbol Builder Manager"
+BUILDER_IDENTIFIER = "com.sylvan-stack.arbol-builder-manager"
+
+
+class NativeBundle(NamedTuple):
+    name: str
+    identifier: str
+    executable: str
+
+
+# The bundles of each native component (BLD-0.34). The first one carries the component's installed Build
+# number and its recipe's entry; one Build holds all of them and one promotion installs them together.
+# Promotion installs them in the apps folder and leaves no payload, so that bundle is the stable Build's
+# program (registered_entry).
+NATIVE_APPLICATIONS: dict[str, tuple[NativeBundle, ...]] = {
+    APP: (
+        NativeBundle("Seqoya Lab", "com.sylvan-stack.arbol", "Seqoya Lab"),
+        NativeBundle("Elma Chat", "com.sylvan-stack.elma-chat", "Elma Chat"),
+        NativeBundle("Willo Station", "com.sylvan-stack.willo-station", "Willo Station"),
+    ),
+    BUILDER_MANAGER: (NativeBundle(BUILDER_TITLE, BUILDER_IDENTIFIER, BUILDER_MANAGER),),
+}
 SAFE_INTEGER = 2**53 - 1
 # The ECMAScript date-time string format, which the records have always used (toISOString writes it).
 # Digits are ASCII only, as in JavaScript.
@@ -282,20 +306,23 @@ def executable_entry(folder: str, entry: object) -> str | None:
 def registered_entry(registry: str, record: Record) -> str | None:
     folder = str(build_payload_directory(registry, record["component"], record["build"]))
     entry = record.get("entry")
-    if (record["component"] != "arbol-app"
-            or os.path.realpath(registry) != os.path.realpath(build_registry())):
+    native = NATIVE_APPLICATIONS.get(record["component"])
+    if native is None or os.path.realpath(registry) != os.path.realpath(build_registry()):
         return executable_entry(folder, entry)
-    bundle = str(app_bundle("Seqoya Lab"))
-    if (record["status"] != "working" or entry != "Seqoya Lab.app/Contents/MacOS/Seqoya Lab"
+    # A stable native Build runs from its installed bundle, the first of its component (BLD-0.34).
+    carrier = native[0]
+    bundle = str(app_bundle(carrier.name))
+    program = f"Contents/MacOS/{carrier.executable}"
+    if (record["status"] != "working" or entry != f"{carrier.name}.app/{program}"
             or os.path.realpath(bundle) != bundle):
         return None
     try:
         with open(os.path.join(bundle, "Contents/Info.plist"), "rb") as stream:
             info = plistlib.load(stream)
-        if (info.get("CFBundleIdentifier") == "com.sylvan-stack.arbol"
-                and info.get("CFBundleExecutable") == "Seqoya Lab"
+        if (info.get("CFBundleIdentifier") == carrier.identifier
+                and info.get("CFBundleExecutable") == carrier.executable
                 and info.get("CFBundleVersion") == str(int(record["build"], 16))):
-            return executable_entry(bundle, "Contents/MacOS/Seqoya Lab")
+            return executable_entry(bundle, program)
     except (OSError, ValueError, AttributeError, plistlib.InvalidFileException):
         pass
     return None

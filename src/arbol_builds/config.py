@@ -6,10 +6,14 @@ import plistlib
 import subprocess
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, NamedTuple
+from typing import Any
 
 from arbol_installation.paths import app_bundle, build_registry, installation_root, launcher_directory
 
+# APP, BUILDER_MANAGER, NATIVE_APPLICATIONS and NativeBundle live in launcher.py, whose text the generated
+# launchers carry (registered_entry); the tool imports them from here.
+from .launcher import APP as APP
+from .launcher import BUILDER_MANAGER as BUILDER_MANAGER
 from .launcher import (
     COMPONENT_PATTERN,
     TRUNKS,
@@ -22,29 +26,9 @@ from .launcher import (
     schema_compatibility,
     trunk,
 )
+from .launcher import NATIVE_APPLICATIONS as NATIVE_APPLICATIONS
+from .launcher import NativeBundle as NativeBundle
 
-APP = "arbol-app"
-BUILDER_MANAGER = "arbol-builder-manager"
-BUILDER_TITLE = "Arbol Builder Manager"
-BUILDER_IDENTIFIER = "com.sylvan-stack.arbol-builder-manager"
-
-
-class NativeBundle(NamedTuple):
-    name: str
-    identifier: str
-    executable: str
-
-
-# The bundles of each native component (BLD-0.34). The first one carries the component's installed Build
-# number and its recipe's entry; one Build holds all of them and one promotion installs them together.
-NATIVE_APPLICATIONS: dict[str, tuple[NativeBundle, ...]] = {
-    APP: (
-        NativeBundle("Seqoya Lab", "com.sylvan-stack.arbol", "Seqoya Lab"),
-        NativeBundle("Elma Chat", "com.sylvan-stack.elma-chat", "Elma Chat"),
-        NativeBundle("Willo Station", "com.sylvan-stack.willo-station", "Willo Station"),
-    ),
-    BUILDER_MANAGER: (NativeBundle(BUILDER_TITLE, BUILDER_IDENTIFIER, BUILDER_MANAGER),),
-}
 # Where each native component's recipe is, inside the shared checkout of arbol-app.
 NATIVE_SOURCES = {APP: "", BUILDER_MANAGER: "builder-manager"}
 
