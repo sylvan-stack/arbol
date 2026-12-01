@@ -63,6 +63,14 @@ def tool_directory(tool: str, home: Path | None = None) -> Path:
     return installation_root(home) / "tools" / tool
 
 
+def builds_tool_for(launchers: Path, home: Path | None = None) -> Path:
+    """The arbol-builds tool serving a launcher folder: `~/.arbol/tools/arbol-builds` for the installed
+    `~/.arbol/bin`, a hidden `.arbol-builds` beside the launchers of any other folder."""
+    if os.path.abspath(launchers) == os.path.abspath(launcher_directory(home)):
+        return tool_directory(BUILDS_TOOL, home)
+    return launchers / ".arbol-builds"
+
+
 def tool_state(tool: str, home: Path | None = None) -> Path:
     """A tool's private state (ARC-5.13)."""
     return installation_root(home) / "state" / tool

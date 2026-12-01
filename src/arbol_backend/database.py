@@ -24,7 +24,7 @@ from psycopg.rows import tuple_row
 
 from arbol_installation.admission import AdmissionRefusal
 from arbol_installation.browser_identity_restore import RestoreGate, RestoreMarker, endpoint, restore_gate
-from arbol_installation.paths import database_settings, postgres_folder
+from arbol_installation.paths import builds_tool_for, database_settings, postgres_folder
 
 from .exchange_admission import Admission, Lease, Source, register_database_writer
 from .model import Identity, Refused, object_file, private_directory
@@ -353,7 +353,7 @@ class Database:
             self.parameters, self.passfile = None, None
 
     async def read_schema(self, session: Session) -> Schema:
-        manifest = (self.identity.bin_dir / ".arbol-builds/schema/migrations.toml"
+        manifest = (builds_tool_for(self.identity.bin_dir, self.identity.home) / "schema/migrations.toml"
                     if self.identity.build != "0" and not self.identity.fixture
                     else self.identity.package / "database/migrations.toml")
         try:

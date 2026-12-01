@@ -52,10 +52,10 @@ from arbol_builds.service import (  # noqa: E402
 )
 from arbol_installation.paths import (  # noqa: E402
     BUILDS_TOOL,
+    builds_tool_for,
     launcher_directory,
     prepare_installation,
     prepare_private,
-    tool_directory,
     tool_state,
 )
 
@@ -263,7 +263,7 @@ def preflight_launchers(folder: Path) -> None:
 def tool_library(folder: Path) -> Path:
     """Where the tool and its runtime go: ~/.arbol/tools/arbol-builds for the installed launcher folder, or a
     hidden folder beside the launchers of an isolated one."""
-    return tool_directory(BUILDS_TOOL) if folder == launcher_directory() else folder / ".arbol-builds"
+    return builds_tool_for(folder)
 
 
 def write_programs(folder: Path, library: Path, first: str) -> tuple[Path, Path]:

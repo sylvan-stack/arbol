@@ -45,7 +45,7 @@ import subprocess
 import sys
 from collections.abc import Iterator
 from contextlib import ExitStack, contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from importlib import import_module
 from pathlib import Path
 from typing import Any
@@ -216,8 +216,10 @@ def backend_package(home: Path, program: Path, payloads: Path) -> Path:
     return package
 
 
-def backend_context(home: Path, package: Path) -> Context:
-    return Context(identity(package, {}, home=home))
+def backend_context(home: Path, package: Path, launchers: Path | None = None) -> Context:
+    """The installed backend's identity; before the tool has moved, read the schema through the old tool."""
+    selected = identity(package, {}, home=home)
+    return Context(selected if launchers is None else replace(selected, bin_dir=launchers))
 
 
 def hold(stack: ExitStack, path: Path, what: str) -> None:
@@ -371,8 +373,10 @@ def relocate(action: str) -> dict[str, object]:
         # Close and freeze through the backend's own operations, outside the lease that the moves hold.
         done = all(state(move) != "pending" for move in moves(home))
         program = launcher_directory(home) / "arbol-builds" if done else legacy_library(home) / "bin/arbol-builds"
+        tool_moved = state(moves(home)[0]) != "pending"
         context = backend_context(home, backend_package(home, program, stable_payloads(home) if done
-                                                        else legacy_library(home) / "stable"))
+                                                        else legacy_library(home) / "stable"),
+                                  None if tool_moved else legacy_library(home) / "bin")
         session = begin_maintenance(before.source, runtime=runtime)
         freeze(context, before.source, session)
         schema = asyncio.run(inspect_database(context, before.source, idle=True))
