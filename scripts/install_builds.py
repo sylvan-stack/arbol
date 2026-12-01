@@ -2,14 +2,18 @@
 
     uv run --no-sync python scripts/install_builds.py [--bin-dir <folder>]
 
-BLD-0, "Where the build tool and the launchers are", with BLD-D14 and BLD-D15. Into
-`<folder>/.arbol-builds` go the pinned standalone CPython that every Build carries, unpacked once
-from the checked archive, and the packages arbol_builds and arbol_agents, compiled. The global
-tools start with that Python. Every launcher already in the folder, written by this tool or by the
-earlier Node.js tool, is written again with the current launcher code, for the same component
-and registry; so is arbol-trunk, the launcher every Trunk shares. Any other file there is left
-as it is. `<folder>/.arbol-builds/source.json` names the source commit the packages came from, and
-whether their inputs had uncommitted changes; `driver-install first-deployment` reads it (DRV-6.28).
+BLD-0, "Where the build tool and the launchers are", with BLD-D14 and BLD-D15, and ARC-5.12 to
+ARC-5.14. The folder is `~/.arbol/bin` unless `--bin-dir` names another. Into the tool folder,
+`~/.arbol/tools/arbol-builds` (`<folder>/.arbol-builds` for another folder), go the pinned
+standalone CPython that every Build carries, unpacked once from the checked archive, and the
+packages arbol_builds and arbol_agents, compiled. The programs arbol-builds and arbol-agents go
+in the folder and start with that Python. Every launcher already in the folder, written by this
+tool or by the earlier Node.js tool, is written again with the current launcher code, for the
+same component and registry; so is arbol-trunk, the launcher every Trunk shares. Any other file
+there is left as it is. `source.json` in the tool folder names the source commit the packages came
+from, and whether their inputs had uncommitted changes; `driver-install first-deployment` reads it
+(DRV-6.28). Nothing is written in `~/.local`, `~/Applications` or `~/Library/Application Support`;
+the maintenance launch agent names only `~/.arbol` paths and logs to `~/.arbol/state/arbol-builds`.
 """
 
 from __future__ import annotations
@@ -45,6 +49,14 @@ from arbol_builds.service import (  # noqa: E402
     driver_gate_identity,
     shebang,
     write_launcher,
+)
+from arbol_installation.paths import (  # noqa: E402
+    BUILDS_TOOL,
+    launcher_directory,
+    prepare_installation,
+    prepare_private,
+    tool_directory,
+    tool_state,
 )
 
 USAGE = "Usage: uv run --no-sync python scripts/install_builds.py [--bin-dir <folder>]"
@@ -248,11 +260,32 @@ def preflight_launchers(folder: Path) -> None:
             _keep_driver_gate(str(folder), found[0], found[1])
 
 
+def tool_library(folder: Path) -> Path:
+    """Where the tool and its runtime go: ~/.arbol/tools/arbol-builds for the installed launcher folder, or a
+    hidden folder beside the launchers of an isolated one."""
+    return tool_directory(BUILDS_TOOL) if folder == launcher_directory() else folder / ".arbol-builds"
+
+
+def write_programs(folder: Path, library: Path, first: str) -> tuple[Path, Path]:
+    """The arbol-builds and arbol-agents programs, started by the tool's Python with its packages."""
+    program = folder / "arbol-builds"
+    agents_program = folder / "arbol-agents"
+    for path, module in ((program, "arbol_builds"), (agents_program, "arbol_agents")):
+        launch = f"from {module}.cli import entry\nentry()\n"
+        if module == "arbol_agents":
+            # A hook can arrive while the package is between renames during a reinstall.
+            launch = ("try:\n    from arbol_agents.cli import entry\n"
+                      "except Exception:\n    pass\nelse:\n    entry()\n")
+        atomic_write(str(path), (f"{first}\n{SIGINT_LINE}\nsys.path.insert(0, {str(library)!r})\n"
+                                 f"{launch}").encode(), 0o755)
+        os.chmod(path, 0o755)
+    return program, agents_program
+
+
 def install_maintenance(folder: Path) -> None:
     home = Path.home()
-    launcher = home / "Applications/Arbol/bin/arbol-builds"
-    if (sys.platform != "darwin" or folder != home / ".local/lib/sylvan-stack/arbol/bin"
-            or not launcher.is_file()):
+    launcher = folder / "arbol-builds"
+    if sys.platform != "darwin" or folder != launcher_directory(home) or not launcher.is_file():
         return
     label = "com.sylvan-stack.arbol-builds"
     domain = f"gui/{os.getuid()}"
@@ -260,7 +293,7 @@ def install_maintenance(folder: Path) -> None:
     agents = home / "Library/LaunchAgents"
     agents.mkdir(parents=True, exist_ok=True)
     plist = agents / f"{label}.plist"
-    log = home / "Library/Logs/arbol-builds-maintenance.log"
+    log = prepare_private(tool_state(BUILDS_TOOL, home), home) / "maintenance.log"
     data = plistlib.dumps({
         "Label": label, "ProgramArguments": [str(launcher), "maintenance"],
         "StartInterval": 300, "StandardOutPath": str(log), "StandardErrorPath": str(log),
@@ -281,7 +314,7 @@ def install(args: list[str]) -> dict[str, object]:
     if words:
         raise ValueError(USAGE)
     folder = Path(os.path.abspath(values.get("--bin-dir", locations().bin)))
-    library = folder / ".arbol-builds"
+    library = tool_library(folder)
     interpreter = runtime_folder(library) / "python/bin/python3.14"
     try:
         # Checked before anything changes: the tool and the launchers must be able to name this Python.
@@ -292,6 +325,9 @@ def install(args: list[str]) -> dict[str, object]:
     # Recognize and verify every existing gated Driver before runtime/library,
     # package/tool writes or cleanup. Marked malformed routes refuse here.
     preflight_launchers(folder)
+    if folder == launcher_directory():
+        prepare_installation()
+        prepare_private(folder)
     library.mkdir(parents=True, exist_ok=True)
     with open(library / ".install.lock", "w") as lock:
         # One install at a time; leftovers of an install that was stopped are removed first.
@@ -315,17 +351,7 @@ def install(args: list[str]) -> dict[str, object]:
             install_package(library, python, name)
         if source is not None:
             atomic_write(str(library / SOURCE), (json.dumps(source, sort_keys=True) + "\n").encode(), 0o644)
-        program = folder / "arbol-builds"
-        agents_program = folder / "arbol-agents"
-        for path, module in ((program, "arbol_builds"), (agents_program, "arbol_agents")):
-            launch = f"from {module}.cli import entry\nentry()\n"
-            if module == "arbol_agents":
-                # A hook can arrive while the package is between renames during a reinstall.
-                launch = ("try:\n    from arbol_agents.cli import entry\n"
-                          "except Exception:\n    pass\nelse:\n    entry()\n")
-            atomic_write(str(path), (f"{first}\n{SIGINT_LINE}\nsys.path.insert(0, {str(library)!r})\n"
-                                     f"{launch}").encode(), 0o755)
-            os.chmod(path, 0o755)
+        program, agents_program = write_programs(folder, library, first)
         launchers: list[str] = []
         for path in sorted(folder.iterdir()):
             found = served(path)
