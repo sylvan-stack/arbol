@@ -193,21 +193,22 @@ def reopen_check(folder: Path, release: str) -> str:
     return str(RECOVERY.verify_release(folder, release, archive=ARCHIVE.require_archive())[1])
 
 
-def tool_json(program: Path, arguments: list[str]) -> dict[str, object]:
+def tool_json(program: Path, arguments: list[str]) -> Any:
     result = subprocess.run([str(program), *arguments], stdin=subprocess.DEVNULL, capture_output=True,
                             timeout=60, check=False)
     try:
         answer = json.loads(result.stdout.decode("utf-8", "replace").strip().splitlines()[-1])
     except (IndexError, ValueError):
         answer = {"error": {"code": "unreadable", "message": result.stderr.decode("utf-8", "replace")[-2000:]}}
-    if result.returncode or not isinstance(answer, dict) or "error" in answer:
+    if result.returncode or not isinstance(answer, (dict, list)) or (isinstance(answer, dict) and "error" in answer):
         raise ValueError(f"arbol-builds {' '.join(arguments)} failed: {answer}")
     return answer
 
 
 def backend_package(home: Path, program: Path, payloads: Path) -> Path:
     """The selected Arbol backend Build, whose identity names the runtime folder and the database."""
-    build = tool_json(program, ["show", "arbol"]).get("build")
+    answer = tool_json(program, ["show", "arbol"])
+    build = answer.get("build") if isinstance(answer, dict) else None
     if not isinstance(build, str) or BUILD.fullmatch(build) is None:
         raise ValueError("arbol-builds did not name the selected Arbol Build.")
     package = payloads / "arbol" / build
