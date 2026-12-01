@@ -1,7 +1,7 @@
-"""Prospective ABR-38 closed-rollout, genuine-transition and retention cases.
+"""Prospective ABR-38 closed-rollout, process-termination and retention cases.
 
-The pre-boot and post-boot bodies are separate. This module never requests a
-restart, supplies a replacement boot identity, or enables an owner caller.
+The checkpoint and termination bodies are separate (DRV-6.27). This module
+never enables an owner caller.
 """
 
 from __future__ import annotations
@@ -42,9 +42,8 @@ from arbol_builds.driver_admission import (
     without_authority,
 )
 from arbol_builds.driver_payload import resolve_candidate
-from arbol_builds.driver_process import boot_uuid
 
-_CUSTODY = ("writers", "handoffs", "normal-admissions", "archive", "taint.json", "maintenance.json")
+_CUSTODY = ("writers", "handoffs", "normal-admissions", "taint.json", "maintenance.json")
 _REFUSED = {"error": {"code": "builds_failed", "message": "Driver maintenance refused; preserve closed recovery authority."}}
 _LIMIT = 32 * 1024 * 1024
 _BUILT_INS = dict(zip(COMPONENTS, ("anthropic", "chatgpt", "xiaomi", "zai"), strict=True))
@@ -277,62 +276,59 @@ def _target_inputs(subject: Rollout, targets: Mapping[str, Execute]) -> Object:
     return result
 
 
-def prepare_transition(subject: Rollout, evidence: EvidenceRecorder, *, targets: Mapping[str, Execute]) -> str:
-    """Freeze actual preconditions before asking for a separate real transition."""
+def prepare_termination(subject: Rollout, evidence: EvidenceRecorder, *, targets: Mapping[str, Execute]) -> str:
+    """Freeze actual preconditions before the separate termination and drain."""
     inputs = subject.verify()
     target_inputs = _target_inputs(subject, targets)
-    old_boot = boot_uuid()
     deploy = subject.command(evidence, "closed-deploy", "deploy")
     record = document(read_image(subject.deployment).raw)
-    require(deploy == {"version": 1, "session": subject.session, "phase": "awaiting-boot",
+    require(deploy == {"version": 1, "session": subject.session, "phase": "awaiting-termination",
                        "checkpoint": record["checkpoint"], "callersMayEnable": False}
-            and record["phase"] == "awaiting-boot" and record["oldBoot"] == old_boot
-            and record["newBoot"] is None and record["registrySha256"] == digest(canonical(inputs["registry"]))
+            and record["phase"] == "awaiting-termination"
+            and record["registrySha256"] == digest(canonical(inputs["registry"]))
             and record["gateSha256"] == inputs["gate"]["sha256"]
-            and record["callersSha256"] == inputs["callers"]["sha256"], "Invalid real pre-boot checkpoint.")
+            and record["callersSha256"] == inputs["callers"]["sha256"], "Invalid real closed checkpoint.")
     subject.require_closed(record, phase="draining")
     folder = subject.paths(record)
     before_checkpoint = read_image(folder / "checkpoint.json")
     checkpoint = document(before_checkpoint.raw)
     require(all(checkpoint[key] == record[key] for key in (
-                "session", "checkpoint", "registrySha256", "gateSha256", "callersSha256", "oldBoot"))
+                "session", "checkpoint", "registrySha256", "gateSha256", "callersSha256"))
             and read_image(folder / "manifest.json").sha256 == inputs["gate"]["sha256"]
             and read_image(folder / "callers.json").sha256 == inputs["callers"]["sha256"],
-            "Actual checkpoint lost its original gate, callers, boot or own session.")
+            "Actual checkpoint lost its original gate, callers or own session.")
     custody = subject.custody()
     require(any(image["taint.json"] is not None or (image["writers"] is not None and image["writers"]["entries"])
-                for image in custody.values()), "Missing actual old custody or legacy taint before transition.")
+                for image in custody.values()), "Missing actual old custody or legacy taint before termination.")
     routes = subject.actual_routes()
     for row in record["components"]:
         route = routes[row["component"]]
         require(route is not None and route["sha256"] == row["launcherSha256"],
                 "The actual emitted route does not match the closed checkpoint.")
     for component in COMPONENTS:
-        subject.refuse_new(evidence, "before-boot-refusal-" + component, component=component)
-    subject.command(evidence, "unchanged-boot-refusal", "drain", component=COMPONENTS[0], refused=True)
-    require(boot_uuid() == old_boot and read_image(folder / "checkpoint.json") == before_checkpoint
+        subject.refuse_new(evidence, "before-termination-refusal-" + component, component=component)
+    require(read_image(folder / "checkpoint.json") == before_checkpoint
             and document(read_image(subject.deployment).raw) == record and subject.custody() == custody
             and not os.path.lexists(folder / "recovery.json") and subject.verify() == inputs
             and _target_inputs(subject, targets) == target_inputs,
-            "Same-boot refusal changed the input checkpoint, callers or old custody.")
-    return evidence.write("genuine-transition-before.json", {
+            "Closed refusals changed the input checkpoint, callers or old custody.")
+    return evidence.write("termination-before.json", {
         "record": record, "recordSha256": digest(canonical(record)), "checkpoint": before_checkpoint.evidence(),
         "inputs": inputs, "targets": target_inputs, "custody": custody, "locks": subject.locks(), "routes": routes,
     })
 
 
-CheckpointFault = Literal["wrong-checkpoint", "malformed-boot", "admission-fingerprint"]
+CheckpointFault = Literal["wrong-checkpoint", "malformed-phase", "admission-fingerprint"]
 
 
 def refuse_altered_checkpoint(subject: Rollout, evidence: EvidenceRecorder, *, fault: CheckpointFault) -> None:
-    """A separate disposable negative subject never becomes a transition input."""
+    """A separate disposable negative subject never becomes a termination input."""
     inputs = subject.verify()
-    actual_boot = boot_uuid()
     record = document(read_image(subject.deployment).raw)
     folder = subject.paths(record)
-    require(record["phase"] == "awaiting-boot" and record["oldBoot"] == actual_boot and record["newBoot"] is None
+    require(record["phase"] == "awaiting-termination"
             and not os.path.lexists(folder / "recovery.json"), "Wrong isolated checkpoint fault subject.")
-    path = subject.deployment if fault == "malformed-boot" else folder / "checkpoint.json"
+    path = subject.deployment if fault == "malformed-phase" else folder / "checkpoint.json"
     original = read_image(path)
     value = document(original.raw)
     if fault == "wrong-checkpoint":
@@ -340,8 +336,8 @@ def refuse_altered_checkpoint(subject: Rollout, evidence: EvidenceRecorder, *, f
     elif fault == "admission-fingerprint":
         value["components"][0]["admissionsSha256"] = digest(b"ABR-38 wrong normal-admissions hash")
     else:
-        require(fault == "malformed-boot", "Unknown fixed checkpoint fault.")
-        value["oldBoot"] = "not-a-boot-uuid"
+        require(fault == "malformed-phase", "Unknown fixed checkpoint fault.")
+        value["phase"] = "not-a-deployment-phase"
     evidence.write_bytes("original-checkpoint-input.json", original.raw)
     publish_bytes(path, canonical(value))
     injected = read_image(path)
@@ -349,8 +345,8 @@ def refuse_altered_checkpoint(subject: Rollout, evidence: EvidenceRecorder, *, f
     for operation in ("begin", "drain"):
         subject.command(evidence, "changed-checkpoint-" + operation, operation, component=COMPONENTS[0], refused=True)
     require(read_image(path) == injected and not os.path.lexists(folder / "recovery.json")
-            and subject.verify() == inputs and boot_uuid() == actual_boot and subject.custody() == custody,
-            "Rejected recorded UUID/checkpoint changed the real boot, custody or caller inputs.")
+            and subject.verify() == inputs and subject.custody() == custody,
+            "Rejected recorded checkpoint changed the real custody or caller inputs.")
     subject.require_closed(record, phase="draining")
 
 
@@ -362,7 +358,6 @@ def partial_publication_failure(subject: Rollout, evidence: EvidenceRecorder) ->
     require(sum(_contents(before[row["component"]]) != (row["launcherSha256"], 0o755)
                 for row in gate["components"]) >= 2,
             "Partial publication requires two genuinely differing launcher targets.")
-    boot = boot_uuid()
     partial = subject.root / ("interrupted-route-" + subject.session + ".json")
     subject.command(evidence, "partial-deploy-refusal", "deploy", refused=True, partial=partial)
     published = document(read_image(partial).raw)
@@ -371,7 +366,6 @@ def partial_publication_failure(subject: Rollout, evidence: EvidenceRecorder) ->
     after = subject.actual_routes()
     require(published["bytesMatch"] is True and published["publishedSha256"] == expected["launcherSha256"]
             and published["mode"] == 0o755 and failed["phase"] == "failed-closed"
-            and failed["oldBoot"] == boot == boot_uuid() and failed["newBoot"] is None
             and all(_contents(before[name]) == _contents(after[name]) for name in COMPONENTS)
             and _contents(_raw_image(subject.shared / "gate.json")) == _contents(before_gate)
             and not os.path.lexists(subject.paths(failed) / "checkpoint.json") and subject.verify() == inputs,
@@ -383,24 +377,23 @@ def _contents(image: Object | None) -> tuple[object, object] | None:
     return None if image is None else (image["sha256"], image["mode"])
 
 
-def _verify_archived_custody(subject: Rollout, record: Object, current_boot: str, before: Object) -> Object:
+def _verify_archived_custody(subject: Rollout, record: Object, before: Object) -> Object:
     observed: Object = {}
     for component in COMPONENTS:
-        folder = subject.authority(component).folder / "boot-archive" / record["checkpoint"]
+        folder = subject.authority(component).folder / "archive" / ("custody-deployment-" + record["checkpoint"])
         inventory = read_image(folder / "inventory.json")
         manifest = document(inventory.raw)
-        require(manifest["component"] == component and manifest["oldBoot"] == record["oldBoot"]
-                and manifest["newBoot"] == current_boot and manifest["session"] == subject.session
-                and manifest["checkpoint"] == record["checkpoint"]
+        require(manifest["kind"] == "driver-custody" and manifest["component"] == component
+                and manifest["session"] == subject.session and manifest["checkpoint"] == record["checkpoint"]
                 and [row["name"] for row in manifest["entries"]] == list(_CUSTODY)
                 and document(read_image(folder / "complete.json").raw) == {
-                    "version": 1, "kind": "driver-boot-custody-complete", "inventorySha256": inventory.sha256,
-                }, "Boot recovery did not publish the exact archive receipt.")
+                    "version": 1, "kind": "driver-custody-complete", "inventorySha256": inventory.sha256,
+                }, "Termination recovery did not publish the exact archive receipt.")
         for name in _CUSTODY:
             original = before["custody"][component][name]
             archived = _raw_image(folder / name)
             require(_same_moved_entry(original, archived, folder / name),
-                    "Boot archive does not preserve actual old custody bytes and identities.")
+                    "The custody archive does not preserve actual old custody bytes and identities.")
         observed[component] = {"inventorySha256": inventory.sha256, "manifest": manifest}
     return observed
 
@@ -413,47 +406,47 @@ def _same_moved_entry(original: Object | None, archived: Object | None, new: Pat
     return archived == {"root": {**original["root"], "path": str(new)}, "entries": original["entries"]}
 
 
-def resume_genuine_transition(subject: Rollout, evidence: EvidenceRecorder, *, previous: Path, previous_sha256: str,
-                               targets: Mapping[str, Execute]) -> Object:
-    """Execute only under the later reviewed, explicitly scoped real boot continuation."""
+def resume_after_termination(subject: Rollout, evidence: EvidenceRecorder, *, previous: Path, previous_sha256: str,
+                             targets: Mapping[str, Execute]) -> Object:
+    """Terminate the old processes through drain and complete the all-four deployment."""
     _private_path(previous, subject.root, directory=False)
     before_raw = read_image(previous, limit=_LIMIT)
     require(before_raw.sha256 == previous_sha256 and set(targets) == set(COMPONENTS),
-            "Wrong frozen pre-boot evidence or incomplete recovery target set.")
+            "Wrong frozen checkpoint evidence or incomplete recovery target set.")
     before = document(before_raw.raw, limit=_LIMIT)
     record = before["record"]
-    new_boot = boot_uuid()
-    require(canonical_uuid(new_boot) and canonical_uuid(record["oldBoot"]) and new_boot != record["oldBoot"]
-            and read_image(subject.deployment).sha256 == before["recordSha256"] and subject.verify() == before["inputs"]
+    require(read_image(subject.deployment).sha256 == before["recordSha256"] and subject.verify() == before["inputs"]
             and subject.custody() == before["custody"] and subject.locks() == before["locks"]
             and subject.actual_routes() == before["routes"] and _target_inputs(subject, targets) == before["targets"],
-            "No genuine kernel transition with the original closed scope and old custody.")
+            "The original closed scope or old custody changed before termination.")
     subject.require_closed(record, phase="draining")
     folder = subject.paths(record)
     require(read_image(folder / "checkpoint.json").evidence() == before["checkpoint"]
             and not os.path.lexists(folder / "recovery.json"), "The original pre-journal checkpoint is unavailable.")
     for component in COMPONENTS:
-        begin = subject.command(evidence, "new-boot-begin-" + component, "begin", component=component)
+        begin = subject.command(evidence, "closed-begin-" + component, "begin", component=component)
         require(begin["phase"] == "draining" and begin["session"] == subject.session
                 and subject.custody() == before["custody"] and not os.path.lexists(folder / "recovery.json")
                 and read_image(subject.deployment).sha256 == before["recordSha256"],
-                "Same-session begin on the new boot altered the old custody before drain.")
-        subject.refuse_new(evidence, "new-boot-closed-" + component, component=component)
+                "Same-session begin altered the old custody before drain.")
+        subject.refuse_new(evidence, "closed-refusal-" + component, component=component)
 
     for component in COMPONENTS:
-        reply = subject.command(evidence, "new-boot-drain-" + component, "drain", component=component)
+        reply = subject.command(evidence, "termination-drain-" + component, "drain", component=component)
         require(reply["phase"] == "exclusive" and reply["session"] == subject.session,
-                "Genuine boot recovery did not drain the actual component.")
+                "Termination recovery did not drain the actual component.")
     subject.require_closed(record, phase="exclusive")
     recovery = document(read_image(folder / "recovery.json").raw)
     recovered = document(read_image(subject.deployment).raw)
-    require(recovered["phase"] == "boot-verified" and recovered["oldBoot"] == record["oldBoot"]
-            and recovered["newBoot"] == new_boot and recovery["newBoot"] == new_boot
+    require(recovered == {**record, "phase": "terminated"}
+            and recovery["kind"] == "driver-termination-recovery" and isinstance(recovery["terminated"], list)
             and recovery["phase"] == "complete" and recovery["components"] == [
                 {"component": component, "phase": "archived"} for component in COMPONENTS]
             and read_image(folder / "checkpoint.json").evidence() == before["checkpoint"]
             and subject.locks() == before["locks"], "Recovery did not retain the original stable checkpoint and locks.")
-    archived = _verify_archived_custody(subject, record, new_boot, before)
+    for identity in recovery["terminated"]:
+        require(not ExactProcess.read(identity).live(), "A journaled terminated process is still running.")
+    archived = _verify_archived_custody(subject, record, before)
 
     results = {}
     for pin in subject.producers:
@@ -500,7 +493,7 @@ def resume_genuine_transition(subject: Rollout, evidence: EvidenceRecorder, *, p
 
     reopened = document(read_image(folder / "reopen.json").raw)
     final = document(read_image(subject.deployment).raw)
-    require(reopened["phase"] == "complete" and final["phase"] == "complete" and final["newBoot"] == new_boot
+    require(reopened["phase"] == "complete" and final == {**record, "phase": "complete"}
             and subject.verify() == before["inputs"] and subject.locks() == before["locks"],
             "The all-four commit did not preserve the original gate, locks and disabled callers.")
     require([row["component"] for row in reopened["components"]] == list(COMPONENTS),
@@ -524,9 +517,9 @@ def resume_genuine_transition(subject: Rollout, evidence: EvidenceRecorder, *, p
                 and proof.get("generation") == results[component][1]["generation"],
                 "A completed rollout did not admit fresh proof from the exact converted State.")
         proofs[component] = proof
-    output = {"beforeSha256": previous_sha256, "newBoot": new_boot, "archive": archived,
+    output = {"beforeSha256": previous_sha256, "terminated": recovery["terminated"], "archive": archived,
               "reopen": reopened, "proofs": proofs}
-    evidence.write("genuine-transition-after.json", output)
+    evidence.write("termination-after.json", output)
     return output
 
 
@@ -594,7 +587,7 @@ class PruningFixture:
         deployment = _raw_image(subject.deployment)
         if closed:
             require(deployment is not None and document(read_image(subject.deployment).raw)["phase"] in (
-                "staged", "closed-installed", "awaiting-boot", "boot-verified", "maintaining", "failed-closed",
+                "staged", "closed-installed", "awaiting-termination", "terminated", "maintaining", "failed-closed",
             ), "Closed retention requires an actual unfinished deployment.")
         elif self.helper is None:
             require(subject.provider in self.retained and read_image(subject.shared / "gate.json").raw

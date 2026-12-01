@@ -79,7 +79,7 @@ from arbol_builds.driver_payload import (
     request_binding,
     resolve_candidate,
 )
-from arbol_builds.driver_process import boot_uuid, process_identity
+from arbol_builds.driver_process import process_identity
 from arbol_builds.launcher import open_use_guard
 from arbol_builds.mutation import with_mutation_lock
 from arbol_builds.service import driver_launcher_source, driver_route_bytes, publish_driver_route
@@ -234,7 +234,7 @@ class Workspace:
         evidence.write(name, {"version": 1, "fixture": fixture, "registry": directory_identity(registry),
                               "bin": directory_identity(binary), "fixtureRoot": directory_identity(fixture_root),
                               "creator": creator.object(),
-                              "boot": boot_uuid(), "platform": platform_identity(), "emptyAtCreation": True})
+                              "platform": platform_identity(), "emptyAtCreation": True})
         return cls(registry, binary, fixture, creator, directory_identity(registry), directory_identity(binary),
                    directory_identity(fixture_root), name, dict(evidence.files[name]))
 
@@ -251,8 +251,8 @@ class Workspace:
         require(directory_identity(self.registry) == self.registry_identity
                 and directory_identity(self.bin) == self.bin_identity
                 and directory_identity(self.fixture_root) == self.fixture_root_identity, "Workspace physical identity changed.")
-        require(origin["boot"] == boot_uuid() and origin["platform"] == platform_identity(),
-                "Fixture boot/platform changed; this is not a reset operation.")
+        require(origin["platform"] == platform_identity(),
+                "Fixture platform changed; this is not a reset operation.")
 
 
 @dataclass(frozen=True)
@@ -304,7 +304,7 @@ def verify_marker_additions(authority: Authority, old: MarkerImage, current: Mar
                 "Missing independent actual launch evidence.")
         marker = document(current.files[name])
         require(marker["component"] == authority.component and marker["invocation"] == account.invocation
-                and marker["epoch"] == control["epoch"] and marker["boot"] == boot_uuid()
+                and marker["epoch"] == control["epoch"]
                 and marker["build"] == scope.producer(authority.component).build
                 and marker["payloadSha256"] == scope.producer(authority.component).digest,
                 "New marker is not the actual old-scope launch.")
@@ -597,7 +597,6 @@ class Baseline:
     images: Mapping[str, RegisteredImage]
     epochs: Mapping[str, str]
     generation_sha256: str
-    boot: str
     platform: Object
     authority_identities: Mapping[str, Object]
     deployment_identity: Object
@@ -744,7 +743,7 @@ class FixtureAuthority:
         preparation = self.evidence.write("preparation-inputs.json", {
             "version": 1, "kind": "abr38-preparation-only", "registry": self.workspace.registry_identity,
             "images": [images[name].evidence() for name in ALL_COMPONENTS], "gate": gate,
-            "platform": platform_identity(), "boot": boot_uuid(), "qualificationPassed": False,
+            "platform": platform_identity(), "qualificationPassed": False,
         })
         acceptances: dict[str, Object] = {}
         hashes: dict[str, str] = {}
@@ -795,7 +794,7 @@ class FixtureAuthority:
                 and generation["kind"] == "abr38-fixture-generation"
                 and generation["fixture"] == self.workspace.fixture
                 and generation["registry"] == self.workspace.registry_identity
-                and generation["boot"] == old.boot and generation["platform"] == old.platform
+                and generation["platform"] == old.platform
                 and generation["gateSha256"] == digest(old.gate_bytes)
                 and generation["authorityIdentities"] == dict(old.authority_identities)
                 and generation["deploymentLock"] == old.deployment_identity
@@ -838,7 +837,7 @@ class FixtureAuthority:
                 "Original shared/component/fixture directories or deployment lock changed.")
         require(read_bytes(self.workspace.registry / ".driver-qualification/gate.json") == old.gate_bytes,
                 "Old selected gate changed.")
-        require(old.boot == boot_uuid() and old.platform == platform_identity(), "Boot/platform changed before rebind.")
+        require(old.platform == platform_identity(), "Platform changed before rebind.")
         require(self._locks() == old.locks, "Stable authority lock inode changed.")
         owner = read(self.workspace.registry / ".driver-qualification/fixture-authority/owner.json")
         require(owner["authorityIdentities"] == dict(old.authority_identities)
@@ -1052,7 +1051,7 @@ class FixtureAuthority:
                     owner: Object = {"version": 1, "kind": "abr38-fixture-owner", "fixture": self.workspace.fixture,
                                      "registry": self.workspace.registry_identity, "bin": self.workspace.bin_identity,
                                      "authorityIdentities": stable_authorities, "deploymentLock": deployment.identity,
-                                     "creator": self.workspace.creator.object(), "boot": boot_uuid(),
+                                     "creator": self.workspace.creator.object(),
                                      "platform": platform_identity(), "sourceInputsSha256": group.preparation_evidence_sha256,
                                      "initialInventorySha256": digest(evidence_bytes({"records": [
                                          image.evidence() for image in group.images.values()], "routes": {
@@ -1067,7 +1066,7 @@ class FixtureAuthority:
                 generation: Object = {
                     "version": 1, "kind": "abr38-fixture-generation", "fixture": self.workspace.fixture,
                     "transaction": transaction, "parentSha256": None if old is None else old.generation_sha256,
-                    "registry": self.workspace.registry_identity, "boot": boot_uuid(), "platform": platform_identity(),
+                    "registry": self.workspace.registry_identity, "platform": platform_identity(),
                     "tuples": [group.images[name].evidence() for name in ALL_COMPONENTS],
                     "routeBeforeSha256": {component: None if raw is None else digest(raw[0])
                                           for component, raw in group.before_routes.items()},
@@ -1096,7 +1095,7 @@ class FixtureAuthority:
                                                 "generationSha256": generation_hash, "gateSha256": digest(group.gate_bytes)})
                 self._validate_group(group, before, epochs, stable_locks, stable_authorities, deployment, archives, old)
                 deadline.remaining()
-                require(owner["boot"] == boot_uuid() and owner["platform"] == platform_identity(), "Actual machine changed.")
+                require(owner["platform"] == platform_identity(), "Actual machine changed.")
                 publish(gate_path, group.gate)  # The sole NEW group publication point, LAST.
                 new_gate_published = True
                 scopes: dict[str, CandidateScope] = {}
@@ -1115,7 +1114,7 @@ class FixtureAuthority:
                     for component, proof in old.receipts.items()
                 }
                 return Baseline(group.gate_bytes, scopes, before, stable_locks, group.images, epochs,
-                                generation_hash, str(generation["boot"]), generation["platform"],
+                                generation_hash, generation["platform"],
                                 stable_authorities, deployment.identity, archives,
                                 read_image(generation_path, limit=32 * 1024 * 1024).evidence(), retained)
             except BaseException:
@@ -1799,7 +1798,7 @@ class WholeCheckController:
                 and transfer["acceptanceSha256"] == suite["acceptanceSha256"]
                 and digest(canonical(transfer)) == row["handoffSha256"], "Ordinary MAIN transfer or context changed.")
         # reconcile has already authenticated both the context bytes and the original
-        # component, epoch, boot, payload, argv entry and concrete parent/child tuple.
+        # component, epoch, payload, argv entry and concrete parent/child tuple.
         public.invocations.add(invocation)
         return request, stdout
 
@@ -1903,8 +1902,7 @@ class WholeCheckController:
                     and lock_identity(authority, "control.lock") == baseline.locks[component]["control"],
                     "Original physical H1 authority/locks changed.")
             control = normal_control(authority, epoch=baseline.epochs[component], candidate=self.scope)
-            require(control["epoch"] == baseline.epochs[component] and boot_uuid() == baseline.boot,
-                    "H1 control epoch/actual boot changed.")
+            require(control["epoch"] == baseline.epochs[component], "H1 control epoch changed.")
             custody = reconcile(authority, persist_unknown=False, candidate=self.scope)
             require(not custody.unknown and custody.active == 2 and custody.pending == 0,
                     "H1 does not have exactly active Suite + independent helper.")
@@ -1924,9 +1922,9 @@ class WholeCheckController:
             normal_context(suite_context)
             require(roots[0] == {"version": 1, "invocation": suite_context["invocation"],
                 "writer": suite_context["parent"]["writer"], "parent": None, "component": component,
-                "epoch": baseline.epochs[component], "payloadSha256": payload.digest, "boot": baseline.boot,
+                "epoch": baseline.epochs[component], "payloadSha256": payload.digest,
                 **child.owner.object(), "phase": "terminal", "contextSha256": None},
-                "Original provider root differs from independent exact process/tuple/epoch/boot bindings.")
+                "Original provider root differs from independent exact process/tuple/epoch bindings.")
             require(valid_token(suite_context["invocation"]), "Invalid actual H1 invocation token.")
             root = self.workspace.registry / ".driver-qualification/fixtures" / suite_context["invocation"] / case
             root_identity = directory_identity(root)
@@ -2016,12 +2014,12 @@ class WholeCheckController:
                 require(context["role"] == "helper" and context["registry"] == str(self.workspace.registry)
                         and context["registrySha256"] == digest(canonical(authority.identity))
                         and context["component"] == component and context["epoch"] == baseline.epochs[component]
-                        and context["boot"] == baseline.boot and context["invocation"] == roots[0]["invocation"]
+                        and context["invocation"] == roots[0]["invocation"]
                         and context["payloadSha256"] == payload.digest
                         and context["acceptanceSha256"] == self.scope.acceptance_sha256 and context["entry"] == entry
                         and context["parent"] == {"writer": expected_parent["writer"],
                                                 **{key: expected_parent[key] for key in ("pid", "startedAt")}},
-                        "Actual helper context does not bind fixed parent/entry/tuple/epoch/boot/acceptance.")
+                        "Actual helper context does not bind fixed parent/entry/tuple/epoch/acceptance.")
                 require(handoff == {"version": 1, "handoff": context["handoff"], "component": component,
                     "invocation": context["invocation"], "parent": context["parent"]["writer"], "child": context["writer"],
                     "epoch": context["epoch"], "payloadSha256": payload.digest, "phase": "accepted", "nonce": context["nonce"],
@@ -2031,7 +2029,7 @@ class WholeCheckController:
                 writer = read(authority.folder / "writers" / context["invocation"] / (context["writer"] + ".json"))
                 expected_writer = {"version": 1, "invocation": context["invocation"], "writer": context["writer"],
                     "parent": context["parent"]["writer"], "component": component, "epoch": context["epoch"],
-                    "payloadSha256": payload.digest, "boot": baseline.boot, **context["process"],
+                    "payloadSha256": payload.digest, **context["process"],
                     "phase": "active", "contextSha256": digest(raw)}
                 require(writer == expected_writer, "Actual H1 participant is not still ACTIVE with the original context.")
                 participant = ExactProcess.read(context["process"])
@@ -2207,7 +2205,7 @@ class WholeCheckController:
                         and context["process"] == {key: row[key] for key in ("pid", "startedAt")}
                         and context["parent"]["writer"] == handoff["parent"]
                         and all(context[key] == view.suite_context[key] for key in
-                            ("component", "epoch", "boot", "payloadSha256", "acceptanceSha256"))
+                            ("component", "epoch", "payloadSha256", "acceptanceSha256"))
                         and not ExactProcess.read(context["process"]).live(),
                         "Helper receipts do not bind actual completed whole graph/context/source/result.")
                 if row["handoff"] == view.helper_context["handoff"]:

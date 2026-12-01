@@ -276,7 +276,7 @@ def _fixed_guardian_caller() -> int:
         subject_raw = regular(cwd + "/guardian-class-subject.json", 16384, mode=0o600)
         check(hashed(subject_raw) == initial["subjectSha256"], "Fixed subject preparation hash differs.")
         subject = parsed(subject_raw)
-        keys(subject, "version kind case cwd registry fixtureRoot outputRoot source tuples build acceptanceSha256 boot")
+        keys(subject, "version kind case cwd registry fixtureRoot outputRoot source tuples build acceptanceSha256")
         check(type(subject["version"]) is int and subject["version"] == 1
               and subject["kind"] == "abr38-guardian-class-subject" and subject["case"] == initial["case"]
               and subject["cwd"] == directory(cwd) and subject["registry"] == directory(cwd + "/builds")
@@ -318,7 +318,7 @@ def _fixed_guardian_caller() -> int:
             without_authority,
         )
         from arbol_builds.driver_payload import _registered_payload, load, pin_payloads, resolve_candidate
-        from arbol_builds.driver_process import Frames, Guardian, boot_uuid, matches, process_identity
+        from arbol_builds.driver_process import Frames, Guardian, matches, process_identity
 
         actual_provider = load(Path(provider_root), "arbol", declaration["build"])
         module_file = sys.modules[Guardian.__module__].__file__
@@ -327,7 +327,6 @@ def _fixed_guardian_caller() -> int:
         check(actual_provider.digest == hashed(descriptor_raw)
               and str(Path(module_file).resolve()) == provider_root + "/src/arbol_builds/driver_process.py",
               "Caller did not import the exact packaged Guardian.")
-        check(subject["boot"] == boot_uuid(), "Actual subject boot differs.")
         registry = Path(cwd) / "builds"
         scope = resolve_candidate(registry, "arbol-codex-driver", subject["build"], subject["acceptanceSha256"])
         check(scope.gate.provider == actual_provider and isinstance(subject["tuples"], list)
@@ -1201,8 +1200,7 @@ class CallerPipe:
                             "manifestSha256": image.payload.descriptor["payloadManifestSha256"]}
                             for image in subject.baseline.images.values()],
                        "build": subject.baseline.images[COMPONENT].pin.build,
-                       "acceptanceSha256": subject.baseline.scopes[COMPONENT].acceptance_sha256,
-                       "boot": subject.baseline.boot}
+                       "acceptanceSha256": subject.baseline.scopes[COMPONENT].acceptance_sha256}
         raw = canonical(data)
         require(len(raw) <= 16384, "Fixed subject document exceeds its finite bound.")
         descriptor = os.open(parent / "guardian-class-subject.json", os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
@@ -1428,13 +1426,12 @@ def guardian_class_window(subject: AdmissionSubject, frozen: FrozenCaller, *, wi
             require(context["component"] == root["component"] == child_writer["component"] == COMPONENT
                     and context["payloadSha256"] == root["payloadSha256"] == child_writer["payloadSha256"] == scope_now.producer(COMPONENT).digest
                     and context["epoch"] == root["epoch"] == child_writer["epoch"] == subject.baseline.epochs[COMPONENT]
-                    and context["boot"] == root["boot"] == child_writer["boot"] == subject.baseline.boot
                     and context["acceptanceSha256"] == handoff["acceptanceSha256"] == scope_now.acceptance_sha256
                     and child_writer["parent"] == root["writer"] and child_writer["contextSha256"] == digest(raw)
                     and {key: child_writer[key] for key in ("pid", "startedAt")} == claimed_child.object()
                     and handoff["role"] == "main" and handoff["entry"] == context["entry"]
                     and handoff["invocation"] == ready["invocation"] and handoff["nonce"] == context["nonce"],
-                    "Actual boundary failed independent tuple/epoch/boot/acceptance/writer bindings.")
+                    "Actual boundary failed independent tuple/epoch/acceptance/writer bindings.")
             require(digest(raw) == ready["contextSha256"] and context["parent"] == {"writer": ready["writer"], **caller.owner.object()}
                     and context["process"] == claimed_child.object() and context["registry"] == str(subject.workspace.registry)
                     and context["entry"] == subject.baseline.scopes[COMPONENT].producer(COMPONENT).descriptor["entry"]
@@ -1906,12 +1903,11 @@ def late_new_guardian_gate_after_begin_refuses(subject: AdmissionSubject) -> Non
             require(subject.authority.read("control") == {"version": 1, "phase": "draining", "session": session,
                                                           "epoch": guardian.epoch}, "Begin changed the original admitted epoch.")
             actual_owner = process_identity(os.getpid())
-            require(guardian.owner == actual_owner and guardian.boot == provider_process.boot_uuid()
-                    and guardian.payload == scope.producer(COMPONENT),
-                    "Original Guardian is not the independently observed caller/boot/tuple.")
+            require(guardian.owner == actual_owner and guardian.payload == scope.producer(COMPONENT),
+                    "Original Guardian is not the independently observed caller/tuple.")
             expected_writer: Object = {"version": 1, "invocation": guardian.invocation, "writer": guardian.writer,
                 "parent": None, "component": COMPONENT, "epoch": guardian.epoch,
-                "payloadSha256": scope.producer(COMPONENT).digest, "boot": provider_process.boot_uuid(),
+                "payloadSha256": scope.producer(COMPONENT).digest,
                 **actual_owner, "phase": "active", "contextSha256": None}
             # Independent literal expectation, not Guardian._bootstrap_writer().
             original_path = subject.authority.folder / "writers" / guardian.invocation / (guardian.writer + ".json")
@@ -1941,7 +1937,7 @@ def late_new_guardian_gate_after_begin_refuses(subject: AdmissionSubject) -> Non
             require(guardian.lease < 0 and guardian.build_use < 0 and subject.snapshot() == before,
                     "Failed transfer retained owned descriptions or accessed State.")
             expected_taint: Object = {"version": 1, "component": COMPONENT, "epoch": guardian.epoch,
-                "boot": expected_writer["boot"], "reason": "custody-loss", "invocation": guardian.invocation,
+                "reason": "custody-loss", "invocation": guardian.invocation,
                 "payloadSha256": scope.producer(COMPONENT).digest}
             taint = subject.authority.read("taint")
             taint_entries = [row for row in metadata_after["entries"] if row["path"] == "taint.json"]
@@ -2493,9 +2489,9 @@ class H1SpanObservation:
                 taint = self.authority.read("taint")
                 require(taint["component"] == self.component and taint["reason"] == "custody-loss"
                         and taint["epoch"] == view.helper_context["epoch"]
-                        and taint["boot"] == view.helper_context["boot"] and valid_token(taint["invocation"])
+                        and valid_token(taint["invocation"])
                         and taint["payloadSha256"] in (None, view.helper_context["payloadSha256"]),
-                        "Actual normal guard lost the original epoch/boot/component custody binding.")
+                        "Actual normal guard lost the original epoch/component custody binding.")
                 if taint["payloadSha256"] is not None:
                     require(taint["invocation"] == view.helper_context["invocation"],
                             "Actual own-context taint belongs to another invocation.")
@@ -2899,7 +2895,7 @@ class TerminalSpanObservation:
             require(suite == {"version": 1, "invocation": view.h1.suite_context["invocation"],
                 "writer": view.h1.suite_context["writer"], "parent": view.h1.suite_context["parent"]["writer"],
                 "component": self.component, "epoch": baseline.epochs[self.component],
-                "payloadSha256": controller.scope.producer(self.component).digest, "boot": baseline.boot,
+                "payloadSha256": controller.scope.producer(self.component).digest,
                 **view.h1.suite.object(), "phase": "terminal", "contextSha256": view.h1.suite_context_sha256},
                 "Actual Suite has not genuinely published terminal under its original context.")
             for writer in custody.writers:
@@ -3435,7 +3431,7 @@ class MimoMainSubject:
         self.view: MimoMainView | None = None
         self.run_end = 0.0
         self.boundary_end = 0.0
-        self.session = str(uuid.uuid4())  # Genuine new operator session, NOT a boot UUID.
+        self.session = str(uuid.uuid4())  # Genuine new operator session.
         self.begun = False
         self.stop_sent = False
         self.stop_observed_at = 0.0
@@ -3628,11 +3624,11 @@ class MimoMainSubject:
                 and context["registry"] == str(self.controller.workspace.registry)
                 and context["registrySha256"] == self.controller.scope.registry_sha256
                 and context["component"] == _MIMO_MAIN_COMPONENT and context["epoch"] == self.original_control["epoch"]
-                and context["boot"] == self.baseline.boot and context["payloadSha256"] == payload.digest
+                and context["payloadSha256"] == payload.digest
                 and context["acceptanceSha256"] == self.controller.scope.acceptance_sha256
                 and context["parent"] == {"writer": parent["writer"],
                                           **{key: parent[key] for key in ("pid", "startedAt")}},
-                "Actual MAIN/Watcher context lost source/tuple/epoch/boot/entry/parent binding.")
+                "Actual MAIN/Watcher context lost source/tuple/epoch/entry/parent binding.")
         expected = {"version": 1, "handoff": context["handoff"], "component": _MIMO_MAIN_COMPONENT,
             "invocation": context["invocation"], "parent": parent["writer"], "child": context["writer"],
             "epoch": context["epoch"], "payloadSha256": payload.digest, "phase": "accepted", "nonce": context["nonce"],
@@ -3677,10 +3673,10 @@ class MimoMainSubject:
             main, watcher = ExactProcess.read(main_context["process"]), ExactProcess.read(watcher_context["process"])
             require(main_writer == {"version": 1, "invocation": main_context["invocation"], "writer": main_context["writer"],
                 "parent": roots[0]["writer"], "component": _MIMO_MAIN_COMPONENT, "epoch": main_context["epoch"],
-                "payloadSha256": payload.digest, "boot": self.baseline.boot, **main.object(), "phase": "active",
+                "payloadSha256": payload.digest, **main.object(), "phase": "active",
                 "contextSha256": main_hash} and watcher_writer == {"version": 1, "invocation": watcher_context["invocation"],
                 "writer": watcher_context["writer"], "parent": main_context["writer"], "component": _MIMO_MAIN_COMPONENT,
-                "epoch": watcher_context["epoch"], "payloadSha256": payload.digest, "boot": self.baseline.boot,
+                "epoch": watcher_context["epoch"], "payloadSha256": payload.digest,
                 **watcher.object(), "phase": "active", "contextSha256": watcher_hash}, "Actual active writer rows differ.")
             require(self.child.owner.live(parent=os.getpid()) and main.live(parent=self.child.owner.pid)
                     and watcher.live(parent=main.pid), "Real provider/MAIN/Watcher birth/direct-parent binding changed.")
@@ -4139,7 +4135,7 @@ class MimoMainSubject:
                 expected_writer: Object = {"version": 1, "invocation": context["invocation"], "writer": context["writer"],
                     "parent": self.view.main_context["writer"], "component": _MIMO_MAIN_COMPONENT,
                     "epoch": context["epoch"], "payloadSha256": self.controller.scope.producer(_MIMO_MAIN_COMPONENT).digest,
-                    "boot": self.baseline.boot, **process.object(), "phase": "terminal", "contextSha256": context_hash}
+                    **process.object(), "phase": "terminal", "contextSha256": context_hash}
                 require(final_writers.get(writer_key) == expected_writer and not process.live(),
                         "A legitimate cleanup helper did not genuinely close under its exact accepted context.")
                 members = _mimo_original_group_members(process.pid, end=observed_end)
