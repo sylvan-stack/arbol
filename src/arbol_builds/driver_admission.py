@@ -231,12 +231,12 @@ def validate(kind: str, value: Object) -> None:
     """Strict record field/type boundary. Operation-specific invariants are checked by its consumer."""
     schemas = {
         "control": "version phase session epoch",
-        "writer": "version invocation writer parent component epoch payloadSha256 boot pid startedAt phase contextSha256",
+        "writer": "version invocation writer parent component epoch payloadSha256 pid startedAt phase contextSha256",
         "handoff": "version handoff component invocation parent child epoch payloadSha256 phase nonce contextSha256 role entry acceptanceSha256",
-        "taint": "version component epoch boot reason invocation payloadSha256",
+        "taint": "version component epoch reason invocation payloadSha256",
         "maintenance": "version kind component session epoch phase gateSha256",
         "qualification": "version component acceptanceSha256",
-        "deployment": "version kind session registrySha256 gateSha256 callersSha256 oldBoot newBoot phase components checkpoint",
+        "deployment": "version kind session registrySha256 gateSha256 callersSha256 phase components checkpoint",
         "context": "version kind component session epoch gateSha256 payloadSha256 stateDirectory operation attempt receiptSha256 registry acceptanceSha256 generation",
         "operation": "version kind component session epoch gateSha256 payloadSha256 stateDirectory operation attempt receiptSha256 registry acceptanceSha256 generation phase sourceSha256 backupSha256",
         "result": "version kind component session epoch operation attempt payloadSha256 stateDirectorySha256 format generation status backupSha256",
@@ -260,11 +260,6 @@ def validate(kind: str, value: Object) -> None:
     for key in ("gateSha256", "registrySha256", "callersSha256", "receiptSha256", "acceptanceSha256", "stateDirectorySha256"):
         if key in value and not valid_hash(value[key]):
             refuse()
-    for key in ("boot", "oldBoot"):
-        if key in value and not canonical_uuid(value[key]):
-            refuse()
-    if "newBoot" in value and value["newBoot"] is not None and not canonical_uuid(value["newBoot"]):
-        refuse()
     if "session" in value and value["session"] is not None and not canonical_uuid(value["session"]):
         refuse()
     if kind == "control":
@@ -293,14 +288,10 @@ def validate(kind: str, value: Object) -> None:
     if kind == "result" and (type(value["format"]) is not int or value["format"] != 2 or value["status"] != "complete"):
         refuse()
     if kind == "deployment" and (value["kind"] != "driver-gate-deployment" or value["phase"] not in (
-            "staged", "closed-installed", "awaiting-boot", "boot-verified", "maintaining", "complete", "failed-closed")):
+            "staged", "closed-installed", "awaiting-termination", "terminated", "maintaining", "complete",
+            "failed-closed")):
         refuse()
     if kind == "deployment":
-        if (value["phase"] in ("boot-verified", "maintaining", "complete")
-                and (not canonical_uuid(value["newBoot"]) or value["newBoot"] == value["oldBoot"])):
-            refuse()
-        if value["phase"] in ("staged", "closed-installed") and value["newBoot"] is not None:
-            refuse()
         rows = value["components"]
         if not isinstance(rows, list) or len(rows) != len(COMPONENTS):
             refuse()
@@ -309,6 +300,36 @@ def validate(kind: str, value: Object) -> None:
                     or row["component"] != component or row["closed"] is not True
                     or not valid_token(row["epoch"]) or not valid_hash(row["launcherSha256"])):
                 refuse()
+
+
+# Field and phase names retired by DRV-6.26, exactly as records written before
+# 1 December 2026 spell them. They are read only on archive paths, never written.
+RETIRED_FIELDS = ("boot", "oldBoot", "newBoot")
+RETIRED_DEPLOYMENT_PHASES = {"awaiting-boot": "awaiting-termination", "boot-verified": "terminated"}
+
+
+def without_retired(value: Object) -> Object:
+    """Return a record in its current shape, dropping retired machine-session fields.
+
+    Archive paths only: the caller keeps the original bytes as evidence and
+    never publishes the returned value as a record of its own.
+    """
+    if not isinstance(value, dict):
+        refuse()
+    current = {key: item for key, item in value.items() if key not in RETIRED_FIELDS}
+    for key in RETIRED_FIELDS:
+        if key in value and value[key] is not None and not canonical_uuid(value[key]):
+            refuse()
+    if current.get("kind") == "driver-gate-deployment" and current.get("phase") in RETIRED_DEPLOYMENT_PHASES:
+        current["phase"] = RETIRED_DEPLOYMENT_PHASES[current["phase"]]
+    return current
+
+
+def validate_retired(kind: str, value: Object) -> Object:
+    """Archive paths only (DRV-6.26): validate either record shape, return the current one."""
+    current = without_retired(value)
+    validate(kind, current)
+    return current
 
 
 @dataclass(frozen=True)
@@ -422,7 +443,7 @@ def normal_context(value: Object) -> None:
     from .driver_payload import relative
     from .driver_process import identity_record
 
-    fields(value, "version kind role registry registrySha256 component epoch boot invocation writer parent process handoff nonce payloadSha256 acceptanceSha256 entry")
+    fields(value, "version kind role registry registrySha256 component epoch invocation writer parent process handoff nonce payloadSha256 acceptanceSha256 entry")
     if (value["kind"] != "driver-admission-context" or value["role"] not in ("main", "helper")
             or value["component"] not in COMPONENTS or not isinstance(value["registry"], str)):
         refuse()
@@ -432,8 +453,6 @@ def normal_context(value: Object) -> None:
     for key in ("registrySha256", "payloadSha256", "acceptanceSha256"):
         if not valid_hash(value[key]):
             refuse()
-    if not canonical_uuid(value["boot"]):
-        refuse()
     relative(value["entry"])
     identity_record(value["process"])
     parent = value["parent"]
@@ -472,15 +491,19 @@ def read_handoff(authority: Authority, handoff: str) -> Object:
     return value
 
 
-def fresh_install(registry: Path) -> Object | None:
+def fresh_install(registry: Path, *, retired: bool = False) -> Object | None:
+    """The installation record. ``retired`` is only for the first deployment
+    (DRV-6.28), which archives a record that still names a machine session."""
     try:
         value = read(registry / ".driver-qualification" / "fresh-install.json")
     except FileNotFoundError:
         return None
-    fields(value, "version kind mode session boot registrySha256 gateSha256 promotionSha256 phase components")
+    if retired:
+        value = without_retired(value)
+    fields(value, "version kind mode session registrySha256 gateSha256 promotionSha256 phase components")
     if (value["kind"] != "driver-fresh-install" or value["mode"] != "fresh"
             or value["phase"] not in ("staging", "complete")
-            or not canonical_uuid(value["session"]) or not canonical_uuid(value["boot"])
+            or not canonical_uuid(value["session"])
             or any(not valid_hash(value[name]) for name in ("registrySha256", "gateSha256", "promotionSha256"))
             or not isinstance(value["components"], list) or len(value["components"]) != len(COMPONENTS)):
         refuse()
@@ -527,7 +550,7 @@ def normal_control(authority: Authority, *, epoch: str | None = None,
     refuse()
 
 
-def custody_loss(authority: Authority, *, invocation: str, epoch: str, boot: str,
+def custody_loss(authority: Authority, *, invocation: str, epoch: str,
                  payload_sha256: str | None) -> None:
     """Caller holds the mutex. Preserve an earlier cause before adding this one.
 
@@ -545,7 +568,7 @@ def custody_loss(authority: Authority, *, invocation: str, epoch: str, boot: str
             refuse()
         if not archive.exists():
             publish_bytes(archive, prior)
-    value = {"version": 1, "component": authority.component, "epoch": epoch, "boot": boot,
+    value = {"version": 1, "component": authority.component, "epoch": epoch,
              "reason": "custody-loss", "invocation": invocation, "payloadSha256": payload_sha256}
     authority.write("taint", value)
 
@@ -612,14 +635,14 @@ def _custody_payload(authority: Authority, digest: str, *,
 
 
 def reconcile(authority: Authority, *, control: Object | None = None, persist_unknown: bool = True,
-              boot: str | None = None, candidate: CandidateScope | None = None,
+              candidate: CandidateScope | None = None,
               closed_guardian: ClosedGuardian | None = None) -> Custody:
     """Under control mutex: inspect obligations, never infer terminal from death.
 
     Every preexisting helper is checked against its exact original admitted
     invocation/epoch/payload. Its accepted record survives its parent's exit.
     """
-    from .driver_process import boot_uuid, identity_record, matches
+    from .driver_process import identity_record, matches
 
     if candidate is not None and candidate.registry != authority.registry:
         refuse()
@@ -629,9 +652,6 @@ def reconcile(authority: Authority, *, control: Object | None = None, persist_un
                 or not valid_token(closed_guardian.invocation) or not valid_token(closed_guardian.writer)):
             refuse()
         _exclusive(authority, closed_guardian.lease)
-    boot = boot_uuid() if boot is None else boot
-    if not canonical_uuid(boot):
-        refuse()
     writers: dict[tuple[str, str], Object] = {}
     handoffs: dict[str, Object] = {}
     contexts: dict[str, tuple[Object, str]] = {}
@@ -649,7 +669,7 @@ def reconcile(authority: Authority, *, control: Object | None = None, persist_un
                 writer_name = path.name.removesuffix(".json")
                 value = read_writer(authority, invocation.name, writer_name)
                 identity_record({key: value[key] for key in ("pid", "startedAt")})
-                if (value["epoch"] != control["epoch"] or value["boot"] != boot
+                if (value["epoch"] != control["epoch"]
                         or not valid_hash(value["payloadSha256"])):
                     refuse()
                 if value["parent"] is None:
@@ -716,7 +736,7 @@ def reconcile(authority: Authority, *, control: Object | None = None, persist_un
             if (digest != value["contextSha256"] or context["registry"] != str(authority.registry)
                     or context["registrySha256"] != sha256(canonical(authority.identity))
                     or context["component"] != authority.component or context["epoch"] != value["epoch"]
-                    or context["boot"] != boot or context["invocation"] != invocation
+                    or context["invocation"] != invocation
                     or context["writer"] != value["child"] or context["parent"] != expected_parent
                     or any(context[key] != value[key] for key in (
                         "handoff", "nonce", "payloadSha256", "acceptanceSha256", "role", "entry"))):
@@ -755,7 +775,7 @@ def reconcile(authority: Authority, *, control: Object | None = None, persist_un
     except (OSError, ValueError, TypeError, KeyError, RuntimeError):
         unknown = True
         if persist_unknown:
-            custody_loss(authority, invocation=token(), epoch=control["epoch"], boot=boot, payload_sha256=None)
+            custody_loss(authority, invocation=token(), epoch=control["epoch"], payload_sha256=None)
     return Custody(tuple(writers.values()), tuple(handoffs.values()), active, pending, unknown)
 
 
@@ -862,8 +882,12 @@ def lock_identity(authority: Authority, name: str) -> Object:
         os.close(descriptor)
 
 
-def admission_fingerprint(authority: Authority, *, folder: Path | None = None) -> str:
-    """All preexisting admission markers are bound; a later marker changes it."""
+def admission_fingerprint(authority: Authority, *, folder: Path | None = None, retired: bool = False) -> str:
+    """All preexisting admission markers are bound; a later marker changes it.
+
+    ``retired`` admits markers written before DRV-6.26 and is used only to bind
+    markers that a custody archive preserves.
+    """
     folder = authority.folder / "normal-admissions" if folder is None else folder
     paths = _documents(folder) if os.path.lexists(folder) else []
     hashes: list[Object] = []
@@ -872,10 +896,12 @@ def admission_fingerprint(authority: Authority, *, folder: Path | None = None) -
             refuse()
         raw = read_bytes(path)
         value = decode(raw)
-        fields(value, "version kind component epoch boot invocation build payloadSha256 checkpoint")
+        if retired:
+            value = without_retired(value)
+        fields(value, "version kind component epoch invocation build payloadSha256 checkpoint")
         if (value["kind"] != "driver-normal-admission" or value["component"] != authority.component
                 or value["invocation"] != path.name.removesuffix(".json")
-                or not valid_token(value["epoch"]) or not canonical_uuid(value["boot"])
+                or not valid_token(value["epoch"])
                 or (value["payloadSha256"] is not None and not valid_hash(value["payloadSha256"]))
                 or (value["checkpoint"] is not None and not valid_token(value["checkpoint"]))):
             refuse()
@@ -885,29 +911,44 @@ def admission_fingerprint(authority: Authority, *, folder: Path | None = None) -
     return sha256(canonical({"version": 1, "markers": hashes}))
 
 
-def archive_boot_custody(authority: Authority, descriptor: int, record: Object, new_boot: str, *,
-                         taint_expected: bool = True) -> None:
-    """Under all four closed mutexes/EX leases after verified genuine boot change.
+CUSTODY_NAMES = ("writers", "handoffs", "normal-admissions", "taint.json", "maintenance.json")
+CUSTODY_DIRECTORIES = frozenset(CUSTODY_NAMES[:3])
 
-    Preserve opaque old custody trees by same-filesystem rename. Empty replacement
-    directories are a consequence of that authorized boundary, never lifetime proof.
-    Driver state/vendor journals, guard inodes and per-session operations stay put.
+
+def custody_archive(authority: Authority, binding: Object) -> Path:
+    """The private archive folder of one deployment checkpoint or one recovery session."""
+    fields(binding, "version kind session checkpoint")
+    if (binding["kind"] not in ("deployment", "recovery") or not canonical_uuid(binding["session"])
+            or not valid_token(binding["checkpoint"])):
+        refuse()
+    name = ("custody-deployment-" + binding["checkpoint"] if binding["kind"] == "deployment"
+            else "custody-recovery-" + binding["session"])
+    return authority.folder / "archive" / name
+
+
+def archive_custody(authority: Authority, descriptor: int, binding: Object, *,
+                    taint_expected: bool = True) -> None:
+    """Under the closed mutexes and EX leases, after process termination (DRV-6.27).
+
+    Preserve the opaque custody trees and taint by same-filesystem rename into
+    the private archive. Records written before DRV-6.26 are read here only to
+    archive them. Empty replacement directories follow from the confirmed
+    termination, never from a lifetime guess. Driver state, vendor journals,
+    guard inodes and per-session operations stay put.
     """
     _exclusive(authority, descriptor)
     control = authority.read("control")
-    if (control["phase"] != "draining" or control["session"] != record["session"]
-            or not canonical_uuid(new_boot) or new_boot == record["oldBoot"]):
+    if control["phase"] != "draining" or control["session"] != binding["session"]:
         refuse()
-    base = private_directory(authority.folder / "boot-archive", create=True)
-    destination = private_directory(base / record["checkpoint"], create=True)
+    destination = custody_archive(authority, binding)
+    private_directory(destination.parent)
+    private_directory(destination, create=True)
     inventory_path = destination / "inventory.json"
-    names = ("writers", "handoffs", "normal-admissions", "archive", "taint.json", "maintenance.json")
-    directories = set(names[:4])
     try:
         inventory = read(inventory_path)
     except FileNotFoundError:
         rows: list[Object] = []
-        for name in names:
+        for name in CUSTODY_NAMES:
             source, target = authority.folder / name, destination / name
             if os.path.lexists(target):
                 refuse()
@@ -916,57 +957,40 @@ def archive_boot_custody(authority: Authority, descriptor: int, record: Object, 
                 refuse()
             row: Object = {"name": name, "present": present, "device": None, "inode": None, "sha256": None}
             if present:
-                if name in directories:
+                if name in CUSTODY_DIRECTORIES:
                     private_directory(source)
                 else:
                     raw = read_bytes(source)
                     row["sha256"] = sha256(raw)
                     if name == "taint.json":
-                        taint = decode(raw)
-                        validate("taint", taint)
-                        if (taint["component"] != authority.component or taint["epoch"] != control["epoch"]
-                                or taint["boot"] != record["oldBoot"]):
+                        taint = validate_retired("taint", decode(raw))
+                        if taint["component"] != authority.component or taint["epoch"] != control["epoch"]:
                             refuse()
                 info = source.lstat()
                 row.update(device=info.st_dev, inode=info.st_ino)
-            elif name in ("writers", "handoffs", "archive"):
+            elif name in ("writers", "handoffs"):
                 refuse()
             rows.append(row)
-        inventory = {"version": 1, "kind": "driver-boot-custody", "component": authority.component,
-                     "session": record["session"], "checkpoint": record["checkpoint"],
-                     "oldBoot": record["oldBoot"], "newBoot": new_boot, "entries": rows}
+        inventory = {"version": 1, "kind": "driver-custody", "component": authority.component,
+                     "session": binding["session"], "checkpoint": binding["checkpoint"], "entries": rows}
         publish(inventory_path, inventory)
-    fields(inventory, "version kind component session checkpoint oldBoot newBoot entries")
-    if (inventory["kind"] != "driver-boot-custody" or inventory["component"] != authority.component
-            or any(inventory[key] != record[key] for key in ("session", "checkpoint", "oldBoot"))
-            or inventory["newBoot"] != new_boot or not isinstance(inventory["entries"], list)
-            or len(inventory["entries"]) != len(names)):
-        refuse()
+    _inventory(authority, binding, inventory, taint_expected=taint_expected)
     complete_path = destination / "complete.json"
     completed = os.path.lexists(complete_path)
-    complete = {"version": 1, "kind": "driver-boot-custody-complete", "inventorySha256": sha256(canonical(inventory))}
+    complete = {"version": 1, "kind": "driver-custody-complete", "inventorySha256": sha256(canonical(inventory))}
     if completed and read(complete_path) != complete:
         refuse()
-    for name, row in zip(names, inventory["entries"], strict=True):
-        if (not isinstance(row, dict) or set(row) != {"name", "present", "device", "inode", "sha256"}
-                or row["name"] != name or type(row["present"]) is not bool):
-            refuse()
-        if name == "taint.json" and row["present"] != taint_expected:
-            refuse()
+    for name, row in zip(CUSTODY_NAMES, inventory["entries"], strict=True):
         source, target = authority.folder / name, destination / name
         if not row["present"]:
-            if any(row[key] is not None for key in ("device", "inode", "sha256")) or os.path.lexists(target):
+            if os.path.lexists(target):
                 refuse()
         else:
-            if (not natural(row["device"]) or not natural(row["inode"])
-                    or (name in directories and row["sha256"] is not None)
-                    or (name not in directories and not valid_hash(row["sha256"]))):
-                refuse()
             current = target if os.path.lexists(target) else source
             info = current.lstat()
             if (info.st_dev, info.st_ino) != (row["device"], row["inode"]):
                 refuse()
-            if name in directories:
+            if name in CUSTODY_DIRECTORIES:
                 private_directory(current)
             elif sha256(read_bytes(current)) != row["sha256"]:
                 refuse()
@@ -977,13 +1001,67 @@ def archive_boot_custody(authority: Authority, descriptor: int, record: Object, 
                 sync_directory(destination)
                 sync_directory(authority.folder)
         if os.path.lexists(source):
-            if not completed or name not in directories:
+            if not completed or name not in CUSTODY_DIRECTORIES:
                 refuse()
             private_directory(source)
             if next(source.iterdir(), None) is not None:
                 refuse()
     if not completed:
         publish(complete_path, complete)
-    for name in names[:4]:
+    for name in CUSTODY_NAMES[:3]:
         private_directory(authority.folder / name, create=True)
     sync_directory(authority.folder)
+
+
+def _inventory(authority: Authority, binding: Object, inventory: Object, *, taint_expected: bool | None) -> None:
+    fields(inventory, "version kind component session checkpoint entries")
+    if (inventory["kind"] != "driver-custody" or inventory["component"] != authority.component
+            or any(inventory[key] != binding[key] for key in ("session", "checkpoint"))
+            or not isinstance(inventory["entries"], list) or len(inventory["entries"]) != len(CUSTODY_NAMES)):
+        refuse()
+    for name, row in zip(CUSTODY_NAMES, inventory["entries"], strict=True):
+        if (not isinstance(row, dict) or set(row) != {"name", "present", "device", "inode", "sha256"}
+                or row["name"] != name or type(row["present"]) is not bool):
+            refuse()
+        if name == "taint.json" and taint_expected is not None and row["present"] != taint_expected:
+            refuse()
+        if not row["present"]:
+            if any(row[key] is not None for key in ("device", "inode", "sha256")):
+                refuse()
+        elif (not natural(row["device"]) or not natural(row["inode"])
+              or (name in CUSTODY_DIRECTORIES and row["sha256"] is not None)
+              or (name not in CUSTODY_DIRECTORIES and not valid_hash(row["sha256"]))):
+            refuse()
+
+
+def verify_custody_archive(authority: Authority, binding: Object, *, allow_normal: bool = False) -> Object:
+    """Recheck one completed archive and the empty live custody trees it left."""
+    destination = custody_archive(authority, binding)
+    private_directory(destination)
+    inventory = read(destination / "inventory.json")
+    _inventory(authority, binding, inventory, taint_expected=None)
+    if read(destination / "complete.json") != {"version": 1, "kind": "driver-custody-complete",
+                                               "inventorySha256": sha256(canonical(inventory))}:
+        refuse()
+    for name, row in zip(CUSTODY_NAMES, inventory["entries"], strict=True):
+        target = destination / name
+        if not row["present"]:
+            if os.path.lexists(target):
+                refuse()
+            continue
+        info = target.lstat()
+        if (info.st_dev, info.st_ino) != (row["device"], row["inode"]):
+            refuse()
+        if name in CUSTODY_DIRECTORIES:
+            private_directory(target)
+        elif sha256(read_bytes(target)) != row["sha256"]:
+            refuse()
+    for name in CUSTODY_NAMES[:3]:
+        folder = private_directory(authority.folder / name)
+        if not allow_normal and next(folder.iterdir(), None) is not None:
+            refuse()
+    if os.path.lexists(authority.folder / "taint.json"):
+        taint = authority.read("taint")
+        if not allow_normal or taint["component"] != authority.component or taint["reason"] != "legacy":
+            refuse()
+    return inventory

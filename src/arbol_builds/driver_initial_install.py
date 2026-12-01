@@ -33,7 +33,6 @@ from .driver_admission import (
     token,
 )
 from .driver_payload import Payload, _registered_payload, pin_payloads, verify_acceptance, verify_gate
-from .driver_process import boot_uuid
 from .launcher import BUILD_PATTERN, valid_record
 from .service import driver_launcher_source, driver_route_bytes, publish_driver_route
 
@@ -195,7 +194,6 @@ def install_fresh(registry: Path, provider: Payload, producers: dict[str, Payloa
                      for name in COMPONENTS]
         gate_raw = canonical({"version": 1, "kind": "driver-gate", "providerPayloadSha256": provider.digest,
                               "components": gate_rows})
-        boot = boot_uuid()
         registry_digest = sha256(canonical(authority[0].identity))
         gate_digest = sha256(gate_raw)
         platform = os.uname()
@@ -209,7 +207,7 @@ def install_fresh(registry: Path, provider: Payload, producers: dict[str, Payloa
         promotion_raw = canonical(promotion)
         promotion_digest = sha256(promotion_raw)
         binding = {"version": 1, "kind": "driver-fresh-install", "mode": "fresh", "session": session,
-                   "boot": boot, "registrySha256": registry_digest, "gateSha256": gate_digest,
+                   "registrySha256": registry_digest, "gateSha256": gate_digest,
                    "promotionSha256": promotion_digest}
         binding_digest = sha256(canonical(binding))
         private_directory(state_root.parent, create=True)
@@ -229,9 +227,6 @@ def install_fresh(registry: Path, provider: Payload, producers: dict[str, Payloa
             previous = {**binding, "phase": "staging", "components": components}
             publish(journal, previous)
         else:
-            # A fully opened installation is already pinned to its original boot evidence.
-            if previous.get("phase") == "complete":
-                binding["boot"] = previous.get("boot")
             if any(previous[key] != value for key, value in binding.items()):
                 raise Refusal("Fresh Driver installation was started with different inputs.")
             components = previous["components"]

@@ -1,8 +1,9 @@
 """Narrow process identity for cooperative admission, never an ancestry oracle.
 
-DRV-6.21 uses exact kernel microseconds. Historical Driver owner records and
+DRV-6.21 uses the exact process start time in microseconds; DRV-6.26 makes the
+PID and that start time the whole identity. Historical Driver owner records and
 vendor cleanup rules are not rewritten by this new shared representation.
-The library and fixed sysctl command are called only during admitted execution.
+The process library is used only by admitted execution and operator recovery.
 """
 
 from __future__ import annotations
@@ -34,7 +35,6 @@ from .driver_admission import (
     Custody,
     Object,
     canonical,
-    canonical_uuid,
     custody_loss,
     decode,
     fields,
@@ -170,26 +170,6 @@ def matches(owner: Object, *, parent: int | None = None) -> bool:
             and (parent is None or current.parent == parent))
 
 
-def boot_uuid() -> str:
-    if sys.platform != "darwin":
-        refuse()
-    try:
-        result = subprocess.run(["/usr/sbin/sysctl", "-n", "kern.bootsessionuuid"], check=False,
-                                capture_output=True, timeout=5,
-                                env={"PATH": "/usr/bin:/bin", "LC_ALL": "C"})
-        if result.returncode or not 0 < len(result.stdout) <= LIMIT:
-            refuse()
-        lines = result.stdout.decode("ascii", "strict").splitlines()
-        if len(lines) != 1:
-            refuse()
-        value = lines[0].strip().lower()
-        if not canonical_uuid(value):
-            refuse()
-        return value
-    except (OSError, UnicodeError, subprocess.SubprocessError):
-        refuse()
-
-
 class Frames:
     """One bounded one-use local handshake. No stdout or argv carries this wire."""
 
@@ -257,7 +237,6 @@ class Guardian:
     invocation: str
     writer: str
     epoch: str
-    boot: str
     owner: Object
     acceptance_sha256: str
     lease: int
@@ -289,12 +268,11 @@ class Guardian:
             verify_acceptance(authority, payload, candidate=candidate)
             acceptance = authority.read("qualification")["acceptanceSha256"]
             owner = process_identity(os.getpid())
-            boot = boot_uuid()
             with authority.mutex():
                 control = normal_control(authority, candidate=candidate)
                 lease = authority.lease()
                 invocation, writer = token(), token()
-                guardian = cls(authority, payload, invocation, writer, control["epoch"], boot,
+                guardian = cls(authority, payload, invocation, writer, control["epoch"],
                                owner, acceptance, lease, build_use, candidate=candidate)
                 private_directory(authority.folder / "writers" / invocation, create=True)
                 row = guardian._bootstrap_writer()
@@ -313,7 +291,7 @@ class Guardian:
     def _bootstrap_writer(self) -> Object:
         return {"version": 1, "invocation": self.invocation, "writer": self.writer, "parent": None,
                 "component": self.authority.component, "epoch": self.epoch, "payloadSha256": self.payload.digest,
-                "boot": self.boot, **self.owner, "phase": "active", "contextSha256": None}
+                **self.owner, "phase": "active", "contextSha256": None}
 
     def _check(self, *, allow_draining: bool = False) -> None:
         from .driver_payload import verify_acceptance
@@ -330,7 +308,7 @@ class Guardian:
         held = os.fstat(self.lease)
         if (held.st_dev, held.st_ino) != (named.st_dev, named.st_ino):
             refuse()
-        if (boot_uuid() != self.boot or process_identity(os.getpid()) != self.owner
+        if (process_identity(os.getpid()) != self.owner
                 or read_writer(self.authority, self.invocation, self.writer) != self._bootstrap_writer()):
             refuse()
         verify_acceptance(self.authority, self.payload, digest=self.acceptance_sha256, candidate=self.candidate)
@@ -348,7 +326,7 @@ class Guardian:
         try:
             with self.authority.mutex():
                 custody_loss(self.authority, invocation=self.invocation, epoch=self.epoch,
-                             boot=self.boot, payload_sha256=self.payload.digest)
+                             payload_sha256=self.payload.digest)
         finally:
             self._close_owned()
 
@@ -429,7 +407,7 @@ class Guardian:
             context: Object = {"version": 1, "kind": "driver-admission-context", "role": role,
                                "registry": str(self.authority.registry),
                                "registrySha256": sha256(canonical(self.authority.identity)),
-                               "component": self.authority.component, "epoch": self.epoch, "boot": self.boot,
+                               "component": self.authority.component, "epoch": self.epoch,
                                "invocation": self.invocation, "writer": child_writer,
                                "parent": {"writer": self.writer, **self.owner}, "process": identity,
                                "handoff": handoff, "nonce": nonce, "payloadSha256": self.payload.digest,
@@ -452,7 +430,7 @@ class Guardian:
                 refuse()
             expected: Object = {"version": 1, "invocation": self.invocation, "writer": child_writer,
                                 "parent": self.writer, "component": self.authority.component, "epoch": self.epoch,
-                                "payloadSha256": self.payload.digest, "boot": self.boot, **identity,
+                                "payloadSha256": self.payload.digest, **identity,
                                 "phase": "active", "contextSha256": digest}
             with self.authority.mutex():
                 self._check(allow_draining=role == "helper")
@@ -852,7 +830,7 @@ def run_administrative(payload: Payload, context: Object, binding: Object, descr
                     _signal_administrative(child, owner, signal.SIGKILL)
                     killed = now
                 if killed is not None and now - killed >= 5 and child.poll() is None:
-                    refuse()  # Kernel-stuck/unknown child keeps its lease; no reopen.
+                    refuse()  # A stuck or unknown child keeps its lease; no reopen.
                 if child.poll() is not None:
                     exited = now if exited is None else exited
                     if selector.get_map() and now - exited >= 5:

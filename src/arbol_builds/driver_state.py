@@ -107,7 +107,7 @@ def _use_current(authority: Authority, build: str, descriptor: int) -> None:
 
 
 def _admission_marker(authority: Authority, control: Object, *, invocation: str,
-                      build: str, payload: str | None, boot: str) -> None:
+                      build: str, payload: str | None) -> None:
     """Under control mutex, invalidate any closed checkpoint before execution.
 
     These private records are later checked/archived by the deployment provider;
@@ -121,7 +121,7 @@ def _admission_marker(authority: Authority, control: Object, *, invocation: str,
         checkpoint = value["checkpoint"]
     folder = private_directory(authority.folder / "normal-admissions", create=True)
     marker = {"version": 1, "kind": "driver-normal-admission", "component": authority.component,
-              "epoch": control["epoch"], "boot": boot, "invocation": invocation, "build": build,
+              "epoch": control["epoch"], "invocation": invocation, "build": build,
               "payloadSha256": payload, "checkpoint": checkpoint}
     path = folder / (invocation + ".json")
     if path.exists():
@@ -156,7 +156,7 @@ def launch_selected(registry: str, component: str, selected: Record, arguments: 
             with authority.mutex():
                 control = normal_control(authority, epoch=guardian.epoch)
                 _admission_marker(authority, control, invocation=guardian.invocation,
-                                  build=payload.build, payload=payload.digest, boot=guardian.boot)
+                                  build=payload.build, payload=payload.digest)
         except BaseException:
             guardian.abort()
             raise
@@ -239,7 +239,7 @@ def launch_candidate(provider: Payload, arguments: list[str]) -> int:
             with authority.mutex():
                 control = normal_control(authority, epoch=guardian.epoch, candidate=scope)
                 _admission_marker(authority, control, invocation=guardian.invocation,
-                                  build=payload.build, payload=payload.digest, boot=guardian.boot)
+                                  build=payload.build, payload=payload.digest)
         except BaseException:
             guardian.abort()
             raise

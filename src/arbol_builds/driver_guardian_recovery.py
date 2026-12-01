@@ -37,9 +37,11 @@ from .driver_admission import (
     valid_hash,
     valid_token,
     validate,
+    validate_retired,
+    without_retired,
 )
 from .driver_payload import Payload, pin_payloads, verify_acceptance, verify_gate
-from .driver_process import boot_uuid, identity_record, matches
+from .driver_process import identity_record, matches
 from .driver_replacement import RECEIPT_LIMIT, _bound_packages, _normal, _promotion, _promotion_path
 from .driver_state import _immutable, _use_current
 from .launcher import open_use_guard
@@ -77,23 +79,23 @@ def _fingerprint(path: Path) -> str:
     return sha256(canonical({"records": records}))
 
 
-def _prove(authority: Authority, lease: int, row: Object, boot: str) -> Object:
+def _prove(authority: Authority, lease: int, row: Object) -> Object:
     component = authority.component
     epoch, digest = row["epoch"], row["payloadSha256"]
     acceptance = authority.read("qualification")["acceptanceSha256"]
     taint = authority.read("taint")
-    if (taint["component"] != component or taint["epoch"] != epoch or taint["boot"] != boot
+    if (taint["component"] != component or taint["epoch"] != epoch
             or taint["reason"] != "custody-loss" or taint["payloadSha256"] is not None
             or any(next(private_directory(authority.folder / name).iterdir(), None) is not None
                    for name in ("archive", "sessions"))):
         raise Refusal(f"{component} has custody outside the audited guardian recovery cases.")
 
-    observed = reconcile(authority, boot=boot, persist_unknown=False)
+    observed = reconcile(authority, persist_unknown=False)
     active = [writer for writer in observed.writers if writer["phase"] == "active"]
     if not observed.unknown or len(active) != 1 or active[0]["parent"] is not None:
         raise Refusal(f"{component} has no single interrupted root guardian.")
     guardian = active[0]
-    custody = reconcile(authority, boot=boot, persist_unknown=False,
+    custody = reconcile(authority, persist_unknown=False,
                         closed_guardian=ClosedGuardian(lease, guardian["invocation"], guardian["writer"]))
     if not custody.resolved:
         raise Refusal(f"{component} has an outstanding or unverified writer or handoff.")
@@ -123,7 +125,7 @@ def _prove(authority: Authority, lease: int, row: Object, boot: str) -> Object:
             raise Refusal(f"{component} has an invocation outside the audited main handoff shape.")
         expected_markers[invocation + ".json"] = {
             "version": 1, "kind": "driver-normal-admission", "component": component, "epoch": epoch,
-            "boot": boot, "invocation": invocation, "build": row["build"], "payloadSha256": digest, "checkpoint": None,
+            "invocation": invocation, "build": row["build"], "payloadSha256": digest, "checkpoint": None,
         }
     markers = _documents(authority.folder / "normal-admissions")
     if {marker.name for marker in markers} != expected_markers.keys() or any(
@@ -133,6 +135,13 @@ def _prove(authority: Authority, lease: int, row: Object, boot: str) -> Object:
             "writer": guardian["writer"],
             "case": "terminal-child" if guardian["invocation"] in handoffs else "before-handoff",
             "entries": {name: _fingerprint(authority.folder / name) for name in ENTRIES}}
+
+
+def _prior_shape(marker: Object) -> Object:
+    """A previous-epoch marker, possibly written before DRV-6.26, read only as archived evidence."""
+    marker = without_retired(marker)
+    fields(marker, "version kind component epoch invocation payloadSha256 build checkpoint")
+    return marker
 
 
 def _prior_marker(authority: Authority, marker: Object) -> None:
@@ -146,10 +155,9 @@ def _prior_marker(authority: Authority, marker: Object) -> None:
         root = private_directory(private_directory(archive) / "writers") / invocation
         if not os.path.lexists(root):
             continue
-        writers = [read(path) for path in _documents(root)]
-        for writer in writers:
-            validate("writer", writer)
-        if (len(writers) != 2 or any(writer["phase"] != "terminal" or writer["boot"] != marker["boot"]
+        # Archived custody may predate DRV-6.26; it is read here only as archive evidence.
+        writers = [validate_retired("writer", read(path)) for path in _documents(root)]
+        if (len(writers) != 2 or any(writer["phase"] != "terminal"
                                    or any(writer[name] != value for name, value in key.items()) for writer in writers)):
             raise Refusal("An earlier Claude admission lacks its two terminal writers.")
         handoffs = [read(path) for path in _documents(archive / "handoffs") if not path.name.endswith(".context.json")]
@@ -170,7 +178,7 @@ def _prior_marker(authority: Authority, marker: Object) -> None:
         raise Refusal("An earlier Claude admission lacks one terminal custody archive.")
 
 
-def _prove_pending_claude(authority: Authority, lease: int, row: Object, payload: Payload, boot: str) -> Object:
+def _prove_pending_claude(authority: Authority, lease: int, row: Object, payload: Payload) -> Object:
     _exclusive(authority, lease)
     component, epoch, digest = authority.component, row["epoch"], row["payloadSha256"]
     if (component != CLAUDE or payload.digest != AUDITED_CLAUDE or digest != AUDITED_CLAUDE
@@ -189,10 +197,10 @@ def _prove_pending_claude(authority: Authority, lease: int, row: Object, payload
     owner = {name: guardian[name] for name in ("pid", "startedAt")}
     common = {"component": component, "epoch": epoch, "invocation": invocation, "payloadSha256": digest}
     if (guardian != {"version": 1, **common, **owner, "writer": guardian["writer"], "parent": None,
-                     "boot": boot, "phase": "active", "contextSha256": None}
+                     "phase": "active", "contextSha256": None}
             or writers[0].name != guardian["writer"] + ".json" or matches(owner)):
         raise Refusal("Claude lacks the exact exited state-free guardian.")
-    if authority.read("taint") != {"version": 1, **common, "boot": boot, "reason": "custody-loss"}:
+    if authority.read("taint") != {"version": 1, **common, "reason": "custody-loss"}:
         raise Refusal("The Claude custody-loss marker is unrelated to this handoff.")
 
     folder = authority.folder / "handoffs"
@@ -211,14 +219,14 @@ def _prove_pending_claude(authority: Authority, lease: int, row: Object, payload
     if (originals[0].name != handoff["handoff"] + ".json" or context_file not in documents
             or handoff != {"version": 1, **binding, "handoff": handoff["handoff"], "parent": guardian["writer"],
                            "child": context["writer"], "phase": "pending", "contextSha256": sha256(raw)}
-            or context != {"version": 1, "kind": "driver-admission-context", **binding, "boot": boot,
+            or context != {"version": 1, "kind": "driver-admission-context", **binding,
                            "registry": str(authority.registry), "registrySha256": sha256(canonical(authority.identity)),
                            "writer": handoff["child"], "parent": {"writer": guardian["writer"], **owner},
                            "process": context["process"], "handoff": handoff["handoff"]}
             or context["writer"] == guardian["writer"] or matches(context["process"])):
         raise Refusal("Claude lacks a verified pending transfer to an exited, unregistered child.")
 
-    expected = {"version": 1, "kind": "driver-normal-admission", **common, "boot": boot,
+    expected = {"version": 1, "kind": "driver-normal-admission", **common,
                 "build": row["build"], "checkpoint": None}
     markers = authority.folder / "normal-admissions"
     if read(markers / (invocation + ".json")) != expected:
@@ -226,8 +234,7 @@ def _prove_pending_claude(authority: Authority, lease: int, row: Object, payload
     for path in _documents(markers):
         if path.name == invocation + ".json":
             continue
-        marker = read(path)
-        fields(marker, "version kind component epoch invocation payloadSha256 boot build checkpoint")
+        marker = _prior_shape(read(path))
         if (marker["kind"] != expected["kind"] or marker["component"] != component or marker["epoch"] == epoch
                 or not valid_token(marker["invocation"]) or path.name != marker["invocation"] + ".json"
                 or marker["checkpoint"] is not None):
@@ -242,7 +249,7 @@ def _process(writer: Object) -> Object:
     return identity_record({key: writer[key] for key in ("pid", "startedAt")})
 
 
-def _main_records(authority: Authority, row: Object, payload: Payload, boot: str) -> tuple[dict[str, Object], dict[str, Object]]:
+def _main_records(authority: Authority, row: Object, payload: Payload) -> tuple[dict[str, Object], dict[str, Object]]:
     """Read the complete current-epoch ledger for the audited main-only recovery."""
     handoffs: dict[str, Object] = {}
     contexts: dict[str, tuple[Object, str]] = {}
@@ -284,12 +291,12 @@ def _main_records(authority: Authority, row: Object, payload: Payload, boot: str
         if (parent is None or parent["parent"] is not None or parent["contextSha256"] is not None
                 or handoff["parent"] == handoff["child"]
                 or writers.keys() - {handoff["parent"], handoff["child"]}
-                or any(writer["boot"] != boot or any(writer[key] != value for key, value in stamps.items())
+                or any(any(writer[key] != value for key, value in stamps.items())
                        for writer in writers.values())):
             raise Refusal("The main handoff does not own its precise writer inventory.")
         parent_identity = _process(parent)
         expected_context = {
-            "version": 1, "kind": "driver-admission-context", **stamps, "boot": boot,
+            "version": 1, "kind": "driver-admission-context", **stamps,
             "role": "main", "registry": str(authority.registry), "registrySha256": registry_digest,
             "invocation": invocation, "writer": handoff["child"],
             "parent": {"writer": parent["writer"], **parent_identity}, "process": context["process"],
@@ -318,26 +325,26 @@ def _main_records(authority: Authority, row: Object, payload: Payload, boot: str
                 raise Refusal("An interrupted main handoff still has a live original process.")
             interrupted[invocation] = {"invocation": invocation, "writer": parent["writer"], "case": case}
         markers[invocation + ".json"] = {
-            "version": 1, "kind": "driver-normal-admission", **stamps, "boot": boot,
+            "version": 1, "kind": "driver-normal-admission", **stamps,
             "invocation": invocation, "build": row["build"], "checkpoint": None,
         }
     return markers, interrupted
 
 
 def _prove_interrupted_main(authority: Authority, lease: int, row: Object, payload: Payload,
-                            boot: str, driver: str) -> Object:
+                            driver: str) -> Object:
     _exclusive(authority, lease)
     if (authority.component != "arbol-" + driver + "-driver"
             or payload.digest != AUDITED_MAIN_PRODUCERS[driver] or row["payloadSha256"] != payload.digest
             or os.path.lexists(authority.folder / "archive" / "custody-pending.json")
             or next(private_directory(authority.folder / "sessions").iterdir(), None) is not None):
         raise Refusal("The selected Driver is outside the audited main handoff recovery.")
-    markers, interrupted = _main_records(authority, row, payload, boot)
+    markers, interrupted = _main_records(authority, row, payload)
     if not interrupted:
         raise Refusal("The selected Driver has no provable interrupted main handoff.")
     taint = authority.read("taint")
     if (taint["reason"] != "custody-loss" or taint["component"] != authority.component
-            or taint["epoch"] != row["epoch"] or taint["boot"] != boot):
+            or taint["epoch"] != row["epoch"]):
         raise Refusal("The custody-loss record does not match the installed Driver.")
     if taint["payloadSha256"] is None:
         if taint["invocation"] + ".json" in markers:
@@ -352,7 +359,7 @@ def _prove_interrupted_main(authority: Authority, lease: int, row: Object, paylo
             if marker != expected:
                 raise Refusal("A current main admission marker changed.")
             continue
-        fields(marker, "version kind component epoch invocation payloadSha256 boot build checkpoint")
+        marker = _prior_shape(marker)
         if (marker["kind"] != "driver-normal-admission" or marker["component"] != authority.component
                 or marker["epoch"] == row["epoch"] or not valid_token(marker["invocation"])
                 or path.name != marker["invocation"] + ".json" or marker["checkpoint"] is not None):
@@ -410,7 +417,6 @@ def recover_guardians(registry: Path, session: str, *, pending_claude: bool = Fa
     with deployment_mutex(registry), ExitStack() as locks:
         current = fresh_install(registry)
         gate = verify_gate(registry)
-        boot = boot_uuid()
         if (current is None or gate.provider.digest != AUDITED_PROVIDER or current["gateSha256"] != gate.digest
                 or current["registrySha256"] != sha256(canonical(authorities[0].identity))
                 or any(os.path.lexists(shared / name) for name in ("deployment.json", "fresh-preparation.json"))):
@@ -424,11 +430,10 @@ def recover_guardians(registry: Path, session: str, *, pending_claude: bool = Fa
             proof = None
         before: Object = current
         if proof is not None:
-            fields(proof, "version kind session boot providerPayloadSha256 installed components")
+            fields(proof, "version kind session providerPayloadSha256 installed components")
             recorded = proof["installed"]
             if (not isinstance(recorded, dict) or proof["kind"] != kind
-                    or proof["session"] != session or proof["providerPayloadSha256"] != gate.provider.digest
-                    or not canonical_uuid(proof["boot"])):
+                    or proof["session"] != session or proof["providerPayloadSha256"] != gate.provider.digest):
                 raise Refusal("The recorded guardian recovery identity changed.")
             before = recorded
             if current not in (before, {**before, "phase": "staging", "promotionSha256": sha256(canonical(proof))}):
@@ -471,17 +476,17 @@ def recover_guardians(registry: Path, session: str, *, pending_claude: bool = Fa
             for authority, lease, row in selected:
                 if main_driver is not None:
                     recovered = _prove_interrupted_main(authority, lease, row, packages[authority.component],
-                                                       boot, main_driver)
+                                                       main_driver)
                 elif pending_claude:
-                    recovered = _prove_pending_claude(authority, lease, row, packages[CLAUDE], boot)
+                    recovered = _prove_pending_claude(authority, lease, row, packages[CLAUDE])
                 else:
-                    recovered = _prove(authority, lease, row, boot)
+                    recovered = _prove(authority, lease, row)
                 rows.append(recovered)
             if check_only:
-                return {"version": 1, "kind": kind + "-checked", "boot": boot,
+                return {"version": 1, "kind": kind + "-checked",
                         "components": [{"component": row["component"],
                                         "cases": [entry["case"] for entry in row["interruptions"]]} for row in rows]}
-            prepared = {"version": 1, "kind": kind, "session": session, "boot": boot,
+            prepared = {"version": 1, "kind": kind, "session": session,
                         "providerPayloadSha256": gate.provider.digest, "installed": before, "components": rows}
             private_directory(receipts, create=True)
             _immutable(journal, canonical(prepared), limit=RECEIPT_LIMIT)
@@ -497,8 +502,8 @@ def recover_guardians(registry: Path, session: str, *, pending_claude: bool = Fa
         if verify_only and read(complete) != finished:
             raise Refusal("The completed guardian recovery receipt changed.")
         staged = {**before, "phase": "staging", "promotionSha256": finished["proofSha256"]}
-        if not verify_only and (current != staged or proof["boot"] != boot):
-            raise Refusal("The closed guardian recovery fence or Mac boot changed.")
+        if not verify_only and current != staged:
+            raise Refusal("The closed guardian recovery fence changed.")
         for (authority, _, install_row), recovered in zip(selected, proof["components"], strict=True):
             if (recovered["component"] != authority.component or recovered["epoch"] != install_row["epoch"]
                     or set(recovered["entries"]) != set(ENTRIES)
