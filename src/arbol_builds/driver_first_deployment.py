@@ -48,6 +48,8 @@ from .driver_admission import (
     publish_bytes,
     read,
     read_bytes,
+    registry_digests,
+    relocated_registry,
     sha256,
     token,
     valid_hash,
@@ -167,7 +169,9 @@ def _plan(registry: Path, home: Path, before: Object,
                           "components": [{"component": row["component"], "launcher": launchers[row["component"]],
                                           "launcherSha256": sha256(sources[row["component"]])}
                                          for row in before["components"]]})
-    staged = {**before, "gateSha256": sha256(gate_raw),
+    # Published under the registry's current identity, also when the installed record names its retired path.
+    identity = sha256(canonical(Authority(registry, COMPONENTS[0]).identity))
+    staged = {**before, "registrySha256": identity, "gateSha256": sha256(gate_raw),
               "components": [{**row, "launcher": launchers[row["component"]], "build": packages[row["component"]].build,
                               "payloadSha256": packages[row["component"]].digest,
                               "launcherSha256": sha256(sources[row["component"]]), "epoch": token()}
@@ -177,6 +181,13 @@ def _plan(registry: Path, home: Path, before: Object,
 
 
 def first_deployment(registry: Path, session: str, action: str, folders: list[Path]) -> Object:
+    """Only this command accepts records naming the registry's retired path, ~/Builds/registries/arbol, when the
+    moved registry has their device and inode; it republishes them under the new identity (DRV-6.28, ARC-5.15)."""
+    with relocated_registry():
+        return _first_deployment(registry, session, action, folders)
+
+
+def _first_deployment(registry: Path, session: str, action: str, folders: list[Path]) -> Object:
     home = Path(getpwuid(os.getuid()).pw_dir)
     if registry != build_registry(home) or not canonical_uuid(session) or action not in ("check", "apply"):
         raise Refusal("The first deployment requires the canonical registry and a session UUID.")
@@ -190,7 +201,7 @@ def first_deployment(registry: Path, session: str, action: str, folders: list[Pa
     with deployment_mutex(registry):
         install_raw = read_bytes(shared / "fresh-install.json", limit=RECEIPT_LIMIT)
         current = fresh_install(registry, retired=True)
-        if (current is None or current["registrySha256"] != sha256(canonical(authorities[0].identity))
+        if (current is None or current["registrySha256"] not in registry_digests(authorities[0])
                 or os.path.lexists(shared / "deployment.json")
                 or os.path.lexists(shared / "fresh-preparation.json")):
             raise Refusal("The first deployment requires a verified layout-2 installation with no other deployment.")

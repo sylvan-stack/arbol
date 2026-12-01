@@ -36,6 +36,7 @@ from .driver_admission import (
     read,
     read_bytes,
     refuse,
+    registry_scopes,
     sha256,
     valid_hash,
     valid_token,
@@ -379,7 +380,7 @@ def _private_registration(registry: Path, component: str, build: str, folder: Pa
     fields(group, "version kind scope builds")
     expected = sorted((*COMPONENTS, "arbol"))
     if (sha256(raw) != digest or group["kind"] != "driver-build-registration"
-            or group["scope"] != str(registry) or not isinstance(group["builds"], list)
+            or group["scope"] not in registry_scopes(registry) or not isinstance(group["builds"], list)
             or len(group["builds"]) != len(expected)):
         refuse()
     selected: Object | None = None
@@ -657,7 +658,7 @@ def verify_acceptance(authority: Authority, payload: Payload, *, digest: str | N
     fields(value, "version kind status scope contract providerPayloadSha256 producerPayloadSha256 gateSha256 platform evidenceSha256")
     if (sha256(raw) != selected or value["kind"] != "driver-qualification"
             or value["status"] not in ("candidate", "qualified")
-            or value["scope"] != str(authority.registry) or value["contract"] != "DRV-browser-identity-1"
+            or value["scope"] not in registry_scopes(authority.registry) or value["contract"] != "DRV-browser-identity-1"
             or value["producerPayloadSha256"] != payload.digest):
         refuse()
     for key in ("providerPayloadSha256", "producerPayloadSha256", "gateSha256", "evidenceSha256"):

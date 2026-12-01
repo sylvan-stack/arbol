@@ -17,6 +17,7 @@ import time
 import uuid
 from collections.abc import Iterator
 from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, NoReturn
@@ -330,6 +331,52 @@ def validate_retired(kind: str, value: Object) -> Object:
     current = without_retired(value)
     validate(kind, current)
     return current
+
+
+# Set only while `driver-install first-deployment` runs (DRV-6.28): records naming the retired registry path
+# ~/Builds/registries/arbol are accepted when the moved registry ~/.arbol/builds/arbol has their device and inode.
+_RELOCATED_REGISTRY: ContextVar[bool] = ContextVar("relocated_registry", default=False)
+
+
+@contextmanager
+def relocated_registry() -> Iterator[None]:
+    """Accept records of the registry's retired path for the duration of the first deployment only."""
+    token = _RELOCATED_REGISTRY.set(True)
+    try:
+        yield
+    finally:
+        _RELOCATED_REGISTRY.reset(token)
+
+
+def _retired_registry(registry: Path) -> str | None:
+    if not _RELOCATED_REGISTRY.get():
+        return None
+    from pwd import getpwuid
+
+    from arbol_installation.paths import build_registry, legacy_registries
+
+    home = Path(getpwuid(os.getuid()).pw_dir)
+    if Path(registry) != build_registry(home):
+        return None
+    return str(legacy_registries(home) / "arbol")
+
+
+def registry_scopes(registry: Path) -> frozenset[str]:
+    """The registry paths a record's scope may name: the registry's own, and during the first deployment after the
+    relocation the retired one."""
+    retired = _retired_registry(registry)
+    return frozenset({str(registry)} if retired is None else {str(registry), retired})
+
+
+def registry_digests(authority: Authority) -> frozenset[str]:
+    """The registry identities a record may carry: the current one, and during the first deployment after the
+    relocation the identity of the same directory (device and inode) under its retired path."""
+    identity = authority.identity
+    retired = _retired_registry(authority.registry)
+    digests = {sha256(canonical(identity))}
+    if retired is not None:
+        digests.add(sha256(canonical({**identity, "path": retired})))
+    return frozenset(digests)
 
 
 @dataclass(frozen=True)
@@ -733,8 +780,8 @@ def reconcile(authority: Authority, *, control: Object | None = None, persist_un
                 refuse()
             context, digest = context_pair
             expected_parent = {"writer": parent["writer"], **{key: parent[key] for key in ("pid", "startedAt")}}
-            if (digest != value["contextSha256"] or context["registry"] != str(authority.registry)
-                    or context["registrySha256"] != sha256(canonical(authority.identity))
+            if (digest != value["contextSha256"] or context["registry"] not in registry_scopes(authority.registry)
+                    or context["registrySha256"] not in registry_digests(authority)
                     or context["component"] != authority.component or context["epoch"] != value["epoch"]
                     or context["invocation"] != invocation
                     or context["writer"] != value["child"] or context["parent"] != expected_parent
