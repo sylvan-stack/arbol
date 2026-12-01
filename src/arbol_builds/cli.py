@@ -106,9 +106,11 @@ def browser_reviewed_commit(home: Path, review: str) -> str:
     published = "refs/remotes/origin/main"
     git: list[str | Path] = ["/usr/bin/git", "-C", repository]
     subprocess.run([*git, "merge-base", "--is-ancestor", review, published], check=True)
-    plan = "sagas/sylvan-stack/arbol-browser/browser-release/ABR-24.md"
+    # The block the Browser's own release gate reads (package-host.mjs
+    # migrationAdmissionPath); ABR-24's earlier block is superseded.
+    plan = "sagas/sylvan-stack/arbol-format-2-migration/browser-profile-migration/AFM-9.md"
     text = subprocess.check_output([*git, "show", f"{review}:{plan}"], text=True)
-    marker = "ABR-24-RELEASE-SOURCE-ADMISSION"
+    marker = "AFM-9-RELEASE-SOURCE-ADMISSION"
     blocks = re.findall(rf"<!-- {marker}:BEGIN -->\s*(.*?)\s*<!-- {marker}:END -->", text, re.DOTALL)
     if len(blocks) != 1:
         raise ValueError("The published Browser release plan needs one exact source approval.")
