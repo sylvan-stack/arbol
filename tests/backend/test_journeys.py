@@ -76,7 +76,7 @@ class Forwarding(unittest.TestCase):
         """journeys.test-state-forwarding"""
         with tempfile.TemporaryDirectory() as temporary:
             home = Path(temporary)
-            installed = home / ".local/bin"
+            installed = home / ".arbol/bin"
             installed.mkdir(parents=True)
             for name in ["arbol-roots", "arbol-trunk", "arbol-root", "arbol-claude-driver", "arbol-codex-driver"]:
                 path = installed / name

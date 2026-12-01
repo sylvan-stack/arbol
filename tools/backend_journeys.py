@@ -130,7 +130,7 @@ class Frame:
     def forwarders(self) -> None:
         """Forward actual installed programs; only supported isolation options are added."""
         self.bin.mkdir(mode=0o700, exist_ok=False)
-        installed = self.home / ".local/bin"
+        installed = self.home / ".arbol/bin"
         for name in ("arbol-roots", "arbol-trunk"):
             require((installed / name).is_file(), "An installed launcher is missing.")
             (self.bin / name).symlink_to(installed / name)
