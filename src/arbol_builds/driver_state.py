@@ -1298,6 +1298,20 @@ def _termination_pending(authority: Authority, control: Object, *,
     return True
 
 
+def _termination_providers(registry: Path, folder: Path, provider: Payload) -> list[Payload]:
+    """The provider payloads the old processes may run from: the gate's, and the one it replaced."""
+    try:
+        previous = decode(read_bytes(folder / "before" / "gate.json"))
+    except FileNotFoundError:
+        return [provider]
+    digest = previous.get("providerPayloadSha256")
+    if not isinstance(digest, str):
+        raise Refusal("The replaced gate does not name its provider.")
+    if digest == provider.digest:
+        return [provider]
+    return [resolve_provider(registry, digest), provider]
+
+
 def _recover_termination(request: Request) -> None:
     """Drain-only: terminate the old processes and archive all four custody trees.
 
@@ -1345,7 +1359,8 @@ def _recover_termination(request: Request) -> None:
             except BlockingIOError:
                 # A held lease is cooperative work in progress, not termination proof.
                 raise Refusal("An independent component lease still blocks termination recovery.") from None
-            terminated = terminate(collect(request.registry, authorities))
+            providers = _termination_providers(request.registry, folder, gate.provider)
+            terminated = terminate(collect(request.registry, authorities, providers))
             if journal is None:
                 if len(terminated) > RECOVERY_IDENTITIES:
                     raise Refusal("Too many terminated processes for one recovery journal.")

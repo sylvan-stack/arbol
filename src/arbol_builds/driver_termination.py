@@ -33,6 +33,7 @@ from .driver_admission import (
     validate_retired,
     without_retired,
 )
+from .driver_payload import Payload
 from .driver_process import BsdInfo, identity_record, library, matches, start_string
 
 TERM_SECONDS = 10
@@ -97,14 +98,23 @@ def recorded_identities(authority: Authority) -> list[Object]:
     return _unique(identities)
 
 
-def payload_roots(registry: Path) -> list[Path]:
-    """The installed payload folders of the provider and the four Drivers."""
+def payload_roots(registry: Path, providers: Iterable[Payload]) -> list[Path]:
+    """The four Drivers' installed payload folders and each named provider's own ``driver-payload``.
+
+    Only the provider Builds a gate names count, and only their ``driver-payload``
+    subtree: the rest of the ``arbol`` stable folder holds other Arbol processes,
+    such as the backend, which termination never signals.
+    """
     roots: list[Path] = []
-    for component in ("arbol", *COMPONENTS):
+    for component in COMPONENTS:
         folder = build_payload_directory(registry, component, "0").parent
         if os.path.lexists(folder):
             roots.append(Path(os.path.realpath(folder)))
-    return roots
+    for provider in providers:
+        if provider.component != "arbol":
+            raise Refusal("Termination names a provider payload that is not Arbol's.")
+        roots.append(Path(os.path.realpath(provider.root)))
+    return sorted(set(roots))
 
 
 def _bsd(pid: int) -> BsdInfo | None:
@@ -186,13 +196,14 @@ def _protected() -> set[int]:
     return protected
 
 
-def payload_processes(registry: Path) -> list[Object]:
+def payload_processes(registry: Path, providers: Iterable[Payload]) -> list[Object]:
     """Running processes of this account executing from a registered payload.
 
     The executable, or the interpreter's entry (its first non-option argument),
-    lies inside the provider's or a Driver's installed payload folder.
+    lies inside a Driver's installed payload folder or a named provider's
+    ``driver-payload``.
     """
-    roots = payload_roots(registry)
+    roots = payload_roots(registry, providers)
     if not roots:
         return []
     protected = _protected()
@@ -217,11 +228,15 @@ def payload_processes(registry: Path) -> list[Object]:
     return _unique(found)
 
 
-def collect(registry: Path, authorities: list[Authority]) -> Object:
-    """What termination would signal: the recorded identities and the payload processes."""
+def collect(registry: Path, authorities: list[Authority], providers: Iterable[Payload]) -> Object:
+    """What termination would signal: the recorded identities and the payload processes.
+
+    ``providers`` are the gate provider payloads in play: the installed one, and
+    during a deployment also the one it replaces or installs.
+    """
     recorded = _unique(identity for authority in authorities for identity in recorded_identities(authority))
     known = {_key(identity) for identity in recorded}
-    payload = [identity for identity in payload_processes(registry) if _key(identity) not in known]
+    payload = [identity for identity in payload_processes(registry, providers) if _key(identity) not in known]
     return {"recorded": recorded, "payload": payload}
 
 

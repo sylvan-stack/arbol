@@ -188,7 +188,7 @@ def recover_custody(registry: Path, session: str, action: str) -> Object:
             if not rows:
                 raise Refusal("No installed Driver carries lost or unresolved custody.")
             if action == "check":
-                collected = collect(registry, authorities)
+                collected = collect(registry, authorities, [gate.provider])
                 return {"version": 1, "phase": "check", "session": session,
                         "affected": [row["component"] for row in rows], **collected}
             private_directory(folder, create=True)
@@ -202,7 +202,7 @@ def recover_custody(registry: Path, session: str, action: str) -> Object:
         elif action == "check":
             return {"version": 1, "phase": "recorded" if current != after else "complete", "session": session,
                     "affected": [row["component"] for row in receipt["components"]],
-                    **collect(registry, authorities)}
+                    **collect(registry, authorities, [gate.provider])}
         assert receipt is not None
         if sha256(read_bytes(folder / (session + ".installed.json"), limit=RECEIPT_LIMIT)) != receipt["installedSha256"]:
             raise Refusal("The preserved installation record changed.")
@@ -240,7 +240,7 @@ def recover_custody(registry: Path, session: str, action: str) -> Object:
 
         terminated = _optional(terminated_file, limit=TERMINATED_LIMIT)
         if terminated is None:
-            stopped = terminate(collect(registry, authorities))
+            stopped = terminate(collect(registry, authorities, [gate.provider]))
             _immutable(terminated_file, canonical({"version": 1, "session": session, "terminated": stopped}))
         else:
             fields(terminated, "version session terminated")
@@ -248,7 +248,7 @@ def recover_custody(registry: Path, session: str, action: str) -> Object:
                 raise Refusal("The terminated process journal belongs to another recovery.")
             _identities(terminated["terminated"])
             # A retry terminates anything that started from a payload since.
-            terminate(collect(registry, authorities))
+            terminate(collect(registry, authorities, [gate.provider]))
 
         for authority, lease, install_row in zip(authorities, leases, before["components"], strict=True):
             row = selected.get(authority.component)

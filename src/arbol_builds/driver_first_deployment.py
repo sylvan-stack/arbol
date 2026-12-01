@@ -52,7 +52,7 @@ from .driver_admission import (
     validate_retired,
     verify_custody_archive,
 )
-from .driver_payload import Payload, pin_payloads, registered, verify_acceptance, verify_gate
+from .driver_payload import Payload, pin_payloads, registered, resolve_provider, verify_acceptance, verify_gate
 from .driver_process import identity_record
 from .driver_registration import REGISTRATION_COMPONENTS, register_candidates
 from .driver_replacement import (
@@ -214,7 +214,7 @@ def first_deployment(registry: Path, session: str, action: str, folders: list[Pa
                     "installed": {name: payload.build for name, payload in old_packages.items()},
                     "candidates": {name: path.name for name, path in named.items()},
                     "tainted": sorted(name for name, digest in taints.items() if digest is not None),
-                    **collect(registry, authorities)}
+                    **collect(registry, authorities, [gate.provider])}
 
         # Registration publishes only immutable numbered Builds; nothing selects them yet.
         updated = register_candidates([named[name] for name in REGISTRATION_COMPONENTS], registry,
@@ -274,9 +274,11 @@ def _resume(registry: Path, home: Path, receipt: Object, current: Object, named:
     recomputed_gate, _, recomputed_promotion, sources = _plan(registry, before, packages)
     if recomputed_gate != gate_raw or recomputed_promotion != promotion_raw:
         raise Refusal("The candidate cohort no longer produces the recorded gate and promotion.")
+    # The old provider runs the Drivers until the new gate is published, the candidate after.
+    providers = [resolve_provider(registry, decode(old_gate_raw)["providerPayloadSha256"]), packages["arbol"]]
     if action == "check":
         return {"version": 1, "phase": "complete" if current == after else "recorded", "session": session,
-                "provider": receipt["provider"], **collect(registry, authorities)}
+                "provider": receipt["provider"], **collect(registry, authorities, providers)}
     binding = {"version": 1, "kind": "deployment", "session": session, "checkpoint": receipt["checkpoint"]}
     terminated_file = folder / (session + ".terminated.json")
 
@@ -326,7 +328,7 @@ def _resume(registry: Path, home: Path, receipt: Object, current: Object, named:
         try:
             journal = read(terminated_file, limit=TERMINATED_LIMIT)
         except FileNotFoundError:
-            stopped = terminate(collect(registry, authorities))
+            stopped = terminate(collect(registry, authorities, providers))
             _immutable(terminated_file, canonical({"version": 1, "session": session, "terminated": stopped}))
         else:
             fields(journal, "version session terminated")
@@ -334,7 +336,7 @@ def _resume(registry: Path, home: Path, receipt: Object, current: Object, named:
                 raise Refusal("The terminated process journal is invalid.")
             for identity in journal["terminated"]:
                 identity_record(identity)
-            terminate(collect(registry, authorities))
+            terminate(collect(registry, authorities, providers))
 
         for authority, lease, old, row in zip(authorities, leases, before["components"], receipt["components"],
                                                strict=True):
