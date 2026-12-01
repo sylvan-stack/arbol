@@ -1,0 +1,358 @@
+"""First closed deployment from a candidate provider (DRV-6.28).
+
+When the installed provider predates DRV-6.26 and DRV-6.27, it refuses every
+installation while the cohort carries custody-loss taints. The exact stable
+``arbol`` candidate that implements them runs this deployment once, from its
+own bundled interpreter, against the canonical registry:
+
+``arbol-builds driver-install first-deployment <UUID> check|apply <five stable candidate folders>``
+
+It verifies the installed gate, installation record and four selected Builds
+by digest, registers itself with the four Driver candidates that write the
+DRV-6.26 record shapes, closes all four components, terminates the old
+processes and archives their custody (DRV-6.27), then publishes the new gate,
+launchers, acceptances and installation record and reopens with new epochs.
+No mixed cohort ever runs. Afterwards every operation uses the installed
+provider. Driver state directories and native provider files stay in place.
+"""
+
+from __future__ import annotations
+
+import os
+import sys
+from contextlib import ExitStack
+from pathlib import Path
+from pwd import getpwuid
+
+from arbol_installation.paths import build_registry
+
+from .driver_admission import (
+    COMPONENTS,
+    Authority,
+    Object,
+    Refusal,
+    archive_custody,
+    canonical,
+    canonical_uuid,
+    decode,
+    deployment_mutex,
+    fields,
+    fresh_install,
+    physical,
+    private_directory,
+    publish,
+    publish_bytes,
+    read,
+    read_bytes,
+    sha256,
+    token,
+    valid_hash,
+    valid_token,
+    validate_retired,
+    verify_custody_archive,
+)
+from .driver_payload import Payload, pin_payloads, registered, verify_acceptance, verify_gate
+from .driver_process import identity_record
+from .driver_registration import REGISTRATION_COMPONENTS, register_candidates
+from .driver_replacement import (
+    RECEIPT_LIMIT,
+    _acceptance,
+    _bound_packages,
+    _normal,
+    _promotion,
+    _promotion_path,
+    _qualification,
+)
+from .driver_state import _immutable, _use_current
+from .driver_termination import collect, terminate
+from .launcher import BUILD_PATTERN, open_use_guard
+from .service import driver_launcher_source, driver_route_bytes, publish_driver_route
+
+KIND = "driver-first-deployment"
+TERMINATED_LIMIT = 256 * 1024
+
+
+def _candidate_folders(folders: list[Path]) -> dict[str, Path]:
+    named: dict[str, Path] = {}
+    for folder in folders:
+        folder = physical(folder)
+        component, build = folder.parent.name, folder.name
+        if component not in REGISTRATION_COMPONENTS or BUILD_PATTERN.fullmatch(build) is None or component in named:
+            raise Refusal("Name one stable candidate folder for Arbol and for each of the four Drivers.")
+        named[component] = folder
+    if set(named) != set(REGISTRATION_COMPONENTS):
+        raise Refusal("Name one stable candidate folder for Arbol and for each of the four Drivers.")
+    return named
+
+
+def _running_candidate(folder: Path) -> None:
+    """This code and its interpreter must come from the exact arbol candidate."""
+    source = Path(__file__).resolve()
+    interpreter = Path(sys.executable).resolve()
+    if not source.is_relative_to(folder) or not interpreter.is_relative_to(folder):
+        raise Refusal("Run the first deployment with the arbol candidate's own bundled arbol-builds.")
+
+
+def _taint_digest(authority: Authority, epoch: str) -> str | None:
+    try:
+        raw = read_bytes(authority.folder / "taint.json")
+    except FileNotFoundError:
+        return None
+    taint = validate_retired("taint", decode(raw))
+    if taint["component"] != authority.component or taint["epoch"] != epoch:
+        raise Refusal(f"{authority.component} carries a taint from another admission epoch.")
+    return sha256(raw)
+
+
+def _validate_receipt(value: Object, session: str) -> None:
+    fields(value, "version kind session checkpoint provider installed installedSha256 gateSha256 "
+                  "after promotionSha256 components")
+    rows = value["components"]
+    if (value["kind"] != KIND or value["session"] != session or not valid_token(value["checkpoint"])
+            or not isinstance(value["provider"], dict) or set(value["provider"]) != {"build", "payloadSha256"}
+            or not valid_hash(value["provider"]["payloadSha256"])
+            or not isinstance(value["installed"], dict) or value["installed"].get("phase") != "complete"
+            or not isinstance(value["after"], dict) or value["after"].get("phase") != "complete"
+            or any(not valid_hash(value[key]) for key in ("installedSha256", "gateSha256", "promotionSha256"))
+            or not isinstance(rows, list) or len(rows) != len(COMPONENTS)):
+        raise Refusal("The first deployment receipt is invalid.")
+    for component, row in zip(COMPONENTS, rows, strict=True):
+        if (not isinstance(row, dict) or set(row) != {"component", "epoch", "taintSha256"}
+                or row["component"] != component or not valid_token(row["epoch"])
+                or (row["taintSha256"] is not None and not valid_hash(row["taintSha256"]))):
+            raise Refusal("A first deployment receipt row is invalid.")
+
+
+def _plan(registry: Path, before: Object, packages: dict[str, Payload]) -> tuple[bytes, Object, bytes, dict[str, bytes]]:
+    """The new gate, installation record, promotion and launcher bytes for the candidate cohort."""
+    provider = packages["arbol"]
+    sources = {row["component"]: driver_launcher_source(str(registry), row["component"], row["launcher"], provider,
+                                                         state_directory=Path(row["stateDirectory"]))
+               for row in before["components"]}
+    gate_raw = canonical({"version": 1, "kind": "driver-gate", "providerPayloadSha256": provider.digest,
+                          "components": [{"component": row["component"], "launcher": row["launcher"],
+                                          "launcherSha256": sha256(sources[row["component"]])}
+                                         for row in before["components"]]})
+    staged = {**before, "gateSha256": sha256(gate_raw),
+              "components": [{**row, "build": packages[row["component"]].build,
+                              "payloadSha256": packages[row["component"]].digest,
+                              "launcherSha256": sha256(sources[row["component"]]), "epoch": token()}
+                             for row in before["components"]]}
+    promotion_raw = canonical(_promotion(registry, staged, packages))
+    return gate_raw, {**staged, "promotionSha256": sha256(promotion_raw)}, promotion_raw, sources
+
+
+def first_deployment(registry: Path, session: str, action: str, folders: list[Path]) -> Object:
+    home = Path(getpwuid(os.getuid()).pw_dir)
+    if registry != build_registry(home) or not canonical_uuid(session) or action not in ("check", "apply"):
+        raise Refusal("The first deployment requires the canonical registry and a session UUID.")
+    named = _candidate_folders(folders)
+    _running_candidate(named["arbol"])
+    authorities = [Authority(registry, component) for component in COMPONENTS]
+    shared = authorities[0].shared
+    folder = shared / "first-deployments"
+    receipt_file = folder / (session + ".json")
+    evidence = folder / session
+    with deployment_mutex(registry):
+        install_raw = read_bytes(shared / "fresh-install.json", limit=RECEIPT_LIMIT)
+        current = fresh_install(registry, retired=True)
+        if (current is None or current["registrySha256"] != sha256(canonical(authorities[0].identity))
+                or os.path.lexists(shared / "deployment.json")
+                or os.path.lexists(shared / "fresh-preparation.json")):
+            raise Refusal("The first deployment requires a verified layout-2 installation with no other deployment.")
+        receipt = None
+        if os.path.lexists(folder):
+            private_directory(folder)
+            for other in folder.iterdir():
+                if other.name.endswith(".complete.json") and other.name != session + ".complete.json":
+                    raise Refusal("The first deployment has already run; use the installed provider.")
+            try:
+                receipt = read(receipt_file, limit=RECEIPT_LIMIT)
+            except FileNotFoundError:
+                receipt = None
+        if receipt is not None:
+            _validate_receipt(receipt, session)
+            if receipt["provider"]["build"] != named["arbol"].name:
+                raise Refusal("A different arbol candidate owns this first deployment.")
+            return _resume(registry, home, receipt, current, named, authorities, action)
+        if action == "apply" and current["phase"] != "complete":
+            raise Refusal("A different Driver installation or maintenance window is active.")
+        gate = verify_gate(registry)
+        if current["phase"] != "complete" or current["gateSha256"] != gate.digest:
+            raise Refusal("The installed gate differs from the installation record.")
+        old_packages = _bound_packages(registry, home, current, gate, allow_standalone_codex=True)
+        old_promotion = canonical(_promotion(registry, current, old_packages))
+        if (sha256(old_promotion) != current["promotionSha256"]
+                or read_bytes(_promotion_path(shared, current), limit=RECEIPT_LIMIT) != old_promotion):
+            raise Refusal("The installed Driver promotion changed.")
+        for component, candidate in named.items():
+            if int(candidate.name, 16) <= int(old_packages[component].build, 16):
+                raise Refusal(f"{component}@{candidate.name} is not newer than the installed Build.")
+        taints = {authority.component: _taint_digest(authority, row["epoch"])
+                  for authority, row in zip(authorities, current["components"], strict=True)}
+        if action == "check":
+            return {"version": 1, "phase": "check", "session": session,
+                    "installed": {name: payload.build for name, payload in old_packages.items()},
+                    "candidates": {name: path.name for name, path in named.items()},
+                    "tainted": sorted(name for name, digest in taints.items() if digest is not None),
+                    **collect(registry, authorities)}
+
+        # Registration publishes only immutable numbered Builds; nothing selects them yet.
+        updated = register_candidates([named[name] for name in REGISTRATION_COMPONENTS], registry,
+                                      installed=old_packages, provider=True)
+        packages = {name: updated[name] for name in REGISTRATION_COMPONENTS}
+        gate_raw, after, promotion_raw, _ = _plan(registry, current, packages)
+        private_directory(folder, create=True)
+        private_directory(evidence, create=True)
+        # The installation record and gate may predate DRV-6.26; keep their exact bytes.
+        _immutable(evidence / "installed.json", install_raw)
+        _immutable(evidence / "gate.json", read_bytes(shared / "gate.json"))
+        _immutable(evidence / "promotion.json", promotion_raw)
+        _immutable(evidence / "new-gate.json", gate_raw)
+        receipt = {"version": 1, "kind": KIND, "session": session, "checkpoint": token(),
+                   "provider": {"build": packages["arbol"].build, "payloadSha256": packages["arbol"].digest},
+                   "installed": current, "installedSha256": sha256(install_raw), "gateSha256": sha256(gate_raw),
+                   "after": after, "promotionSha256": after["promotionSha256"],
+                   "components": [{"component": row["component"], "epoch": row["epoch"],
+                                   "taintSha256": taints[row["component"]]} for row in current["components"]]}
+        _validate_receipt(receipt, session)
+        _immutable(receipt_file, canonical(receipt))
+        return _resume(registry, home, receipt, current, named, authorities, action)
+
+
+def _resume(registry: Path, home: Path, receipt: Object, current: Object, named: dict[str, Path],
+            authorities: list[Authority], action: str) -> Object:
+    shared = authorities[0].shared
+    session = receipt["session"]
+    folder = shared / "first-deployments"
+    evidence = private_directory(folder / session)
+    before, after = receipt["installed"], receipt["after"]
+    digest = sha256(canonical(receipt))
+    fence = {**before, "phase": "staging", "promotionSha256": digest}
+    finished = {"version": 1, "kind": KIND + "-complete", "session": session, "receiptSha256": digest,
+                "provider": receipt["provider"]}
+    complete_file = folder / (session + ".complete.json")
+    if current not in (before, fence, after):
+        raise Refusal("A different Driver installation or maintenance window is active.")
+    if sha256(read_bytes(evidence / "installed.json", limit=RECEIPT_LIMIT)) != receipt["installedSha256"]:
+        raise Refusal("The preserved installation record changed.")
+    old_gate_raw = read_bytes(evidence / "gate.json")
+    gate_raw = read_bytes(evidence / "new-gate.json")
+    promotion_raw = read_bytes(evidence / "promotion.json", limit=RECEIPT_LIMIT)
+    if (sha256(old_gate_raw) != before["gateSha256"] or sha256(gate_raw) != receipt["gateSha256"]
+            or sha256(promotion_raw) != after["promotionSha256"]):
+        raise Refusal("The first deployment evidence changed.")
+    packages: dict[str, Payload] = {}
+    old_builds = {row["component"]: row["build"] for row in before["components"]}
+    for name in REGISTRATION_COMPONENTS:
+        build = receipt["provider"]["build"] if name == "arbol" else next(
+            row["build"] for row in after["components"] if row["component"] == name)
+        if named[name].name != build:
+            raise Refusal(f"{name} candidate differs from the recorded first deployment.")
+        packages[name] = registered(registry, name, build)
+    if packages["arbol"].digest != receipt["provider"]["payloadSha256"]:
+        raise Refusal("The registered arbol candidate differs from the recorded provider.")
+    recomputed_gate, _, recomputed_promotion, sources = _plan(registry, before, packages)
+    if recomputed_gate != gate_raw or recomputed_promotion != promotion_raw:
+        raise Refusal("The candidate cohort no longer produces the recorded gate and promotion.")
+    if action == "check":
+        return {"version": 1, "phase": "complete" if current == after else "recorded", "session": session,
+                "provider": receipt["provider"], **collect(registry, authorities)}
+    binding = {"version": 1, "kind": "deployment", "session": session, "checkpoint": receipt["checkpoint"]}
+    terminated_file = folder / (session + ".terminated.json")
+
+    with ExitStack() as locks:
+        locks.enter_context(pin_payloads(registry, list(packages.values())))
+        for authority in authorities:
+            build = old_builds[authority.component]
+            try:
+                descriptor = open_use_guard(str(registry), authority.component, build, exclusive=True)
+            except BlockingIOError:
+                raise Refusal(f"{authority.component} still has a running user of its installed Build.") from None
+            locks.callback(os.close, descriptor)
+            _use_current(authority, build, descriptor)
+        for authority in authorities:
+            locks.enter_context(authority.mutex())
+        leases: list[int] = []
+        for authority in authorities:
+            try:
+                lease = authority.lease(exclusive=True)
+            except BlockingIOError:
+                raise Refusal(f"{authority.component} still has an active admission lease.") from None
+            locks.callback(os.close, lease)
+            leases.append(lease)
+
+        if current == after:
+            if read(complete_file) != finished:
+                raise Refusal("The completed first deployment receipt changed.")
+            if verify_gate(registry).digest != receipt["gateSha256"]:
+                raise Refusal("The installed gate differs from the first deployment.")
+            for authority, row in zip(authorities, after["components"], strict=True):
+                if authority.read("control") != _normal(row):
+                    raise Refusal(f"{authority.component} left its deployed normal admission.")
+                verify_custody_archive(authority, binding, allow_normal=True)
+                verify_acceptance(authority, packages[authority.component])
+            return {**finished, "phase": "complete"}
+
+        if current == before:
+            publish(shared / "fresh-install.json", fence)
+        for authority, old, new in zip(authorities, before["components"], after["components"], strict=True):
+            control = authority.read("control")
+            draining = {**_normal(old), "phase": "draining", "session": session}
+            if control == _normal(old):
+                authority.write("control", draining)
+            elif control not in (draining, _normal(new)):
+                raise Refusal(f"{authority.component} no longer belongs to the recorded first deployment.")
+
+        try:
+            journal = read(terminated_file, limit=TERMINATED_LIMIT)
+        except FileNotFoundError:
+            stopped = terminate(collect(registry, authorities))
+            _immutable(terminated_file, canonical({"version": 1, "session": session, "terminated": stopped}))
+        else:
+            fields(journal, "version session terminated")
+            if journal["session"] != session or not isinstance(journal["terminated"], list):
+                raise Refusal("The terminated process journal is invalid.")
+            for identity in journal["terminated"]:
+                identity_record(identity)
+            terminate(collect(registry, authorities))
+
+        for authority, lease, old, row in zip(authorities, leases, before["components"], receipt["components"],
+                                               strict=True):
+            if authority.read("control") == {**_normal(old), "phase": "draining", "session": session}:
+                archive_custody(authority, lease, binding, taint_expected=row["taintSha256"] is not None)
+                verify_custody_archive(authority, binding)
+
+        acceptances = private_directory(shared / "acceptances")
+        _immutable(private_directory(shared / "promotions") / (after["promotionSha256"] + ".json"), promotion_raw)
+        promotion = decode(promotion_raw, limit=RECEIPT_LIMIT)
+        for authority in authorities:
+            acceptance = _acceptance(registry, promotion, packages["arbol"], packages[authority.component])
+            _immutable(acceptances / (sha256(canonical(acceptance)) + ".json"), canonical(acceptance))
+            authority.write("qualification", _qualification(authority.component, acceptance))
+        for row in after["components"]:
+            route = Path(row["launcher"])
+            desired = (sources[row["component"]], 0o755)
+            existing = driver_route_bytes(route)
+            if existing != desired:
+                if existing is None or sha256(existing[0]) != next(
+                        old["launcherSha256"] for old in before["components"] if old["component"] == row["component"]):
+                    raise Refusal(f"{row['component']} launcher changed outside the first deployment.")
+                publish_driver_route(route, existing, desired)
+        gate_path = shared / "gate.json"
+        if read_bytes(gate_path) not in (old_gate_raw, gate_raw):
+            raise Refusal("The installed gate changed outside the first deployment.")
+        publish_bytes(gate_path, gate_raw)
+        if verify_gate(registry).digest != receipt["gateSha256"]:
+            raise Refusal("The published gate does not verify.")
+        for authority, row in zip(authorities, after["components"], strict=True):
+            payload = packages[authority.component]
+            if verify_acceptance(authority, payload) != _acceptance(registry, promotion, packages["arbol"], payload):
+                raise Refusal(f"{authority.component} acceptance does not verify.")
+            authority.write("control", _normal(row))
+            verify_custody_archive(authority, binding, allow_normal=True)
+        if _bound_packages(registry, home, after, verify_gate(registry), allow_standalone_codex=True) != packages:
+            raise Refusal("The deployed Driver cohort does not verify.")
+        _immutable(complete_file, canonical(finished))
+        publish(shared / "fresh-install.json", after)
+        return {**finished, "phase": "complete"}

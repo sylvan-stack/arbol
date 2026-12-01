@@ -265,8 +265,12 @@ def _with_writers(action: Callable[[], dict[str, Payload]], registry: Path,
 
 
 def register_candidates(folders: list[Path], registry: Path, *,
-                        installed: dict[str, Payload] | None = None) -> dict[str, Payload]:
-    """Register the five fresh packages or a subset of the already installed Drivers."""
+                        installed: dict[str, Payload] | None = None, provider: bool = False) -> dict[str, Payload]:
+    """Register the five fresh packages or a subset of the already installed Drivers.
+
+    ``provider`` lets the first deployment (DRV-6.28) register a newer Arbol
+    provider together with all four newer Drivers of the installed cohort.
+    """
     home = Path.home()
     if registry != build_registry(home):
         raise ValueError("Driver stable registration requires the installed Build registry.")
@@ -276,6 +280,9 @@ def register_candidates(folders: list[Path], registry: Path, *,
     if installed is None:
         if components != REGISTRATION_COMPONENTS:
             raise ValueError("Register exactly one stable candidate for Arbol and for each of the four Drivers.")
+    elif provider:
+        if components != REGISTRATION_COMPONENTS or set(installed) != set(REGISTRATION_COMPONENTS):
+            raise ValueError("Register one newer stable candidate for Arbol and for each installed Driver.")
     elif (not components or len(components) != len(set(components)) or not set(components).issubset(COMPONENTS)
           or set(installed) != set(REGISTRATION_COMPONENTS)):
         raise ValueError("Register one newer stable candidate for each selected installed Driver.")
@@ -311,6 +318,13 @@ def install_command(arguments: list[str], registry: Path) -> int:
         result = recover_guardians(registry, arguments[1], main_driver=arguments[2], check_only=arguments[3] == "check")
         write_all(1, json_line(result))
         return 0
+    if (len(arguments) == 8 and arguments[0] == "first-deployment" and canonical_uuid(arguments[1])
+            and arguments[2] in ("check", "apply")):
+        from .driver_first_deployment import first_deployment
+
+        result = first_deployment(registry, arguments[1], arguments[2], [Path(argument) for argument in arguments[3:]])
+        write_all(1, json_line(result))
+        return 0
     if (len(arguments) == 3 and arguments[0] == "recover-custody" and canonical_uuid(arguments[1])
             and arguments[2] in ("check", "apply")):
         from .driver_custody_recovery import recover_custody
@@ -335,7 +349,8 @@ def install_command(arguments: list[str], registry: Path) -> int:
                          "driver-install replace <UUID> [newer stable candidate folders ...], "
                          "driver-install recover-guardians <UUID>, driver-install recover-pending-claude <UUID>, or "
                          "driver-install recover-interrupted-main <UUID> <claude|codex> <check|apply>, or "
-                         "driver-install recover-custody <UUID> check|apply.")
+                         "driver-install recover-custody <UUID> check|apply, or "
+                         "driver-install first-deployment <UUID> check|apply <five stable candidate folders>.")
     payloads = register_candidates([Path(argument) for argument in arguments[2:]], registry)
     provider = payloads["arbol"]
     builds = [payloads[component].build for component in COMPONENTS]
