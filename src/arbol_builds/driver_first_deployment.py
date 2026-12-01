@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import json
 import os
+import stat
 from contextlib import ExitStack
 from pathlib import Path
 from pwd import getpwuid
@@ -91,6 +92,29 @@ def _candidate_folders(folders: list[Path]) -> dict[str, Path]:
     return named
 
 
+def _installed_record(path: Path, limit: int = 4096) -> bytes:
+    """The installer's nonsecret source record, as `scripts/install_builds.py` writes it.
+
+    The installed tool folder and its record are readable by everyone (0755 and 0644), so the
+    Driver-state rule of a private folder does not apply; ownership, a regular file and no link do.
+    """
+    folder = path.parent.lstat()
+    if not stat.S_ISDIR(folder.st_mode) or folder.st_uid != os.getuid() or folder.st_mode & 0o022:
+        raise FileNotFoundError(path)
+    descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    try:
+        info = os.fstat(descriptor)
+        if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o022
+                or info.st_size > limit):
+            raise FileNotFoundError(path)
+        raw = os.read(descriptor, limit + 1)
+        if len(raw) > limit:
+            raise FileNotFoundError(path)
+        return raw
+    finally:
+        os.close(descriptor)
+
+
 def _installed_tool(folder: Path) -> str:
     """This code must be the installed arbol-builds tool, made from the candidate's exact source commit.
 
@@ -100,7 +124,7 @@ def _installed_tool(folder: Path) -> str:
     """
     library = Path(__file__).resolve().parent.parent
     try:
-        installed = json.loads(read_bytes(library / "source.json", limit=4096))
+        installed = json.loads(_installed_record(library / "source.json"))
         record = json.loads(read_bytes(folder / "build.json", limit=RECEIPT_LIMIT))
     except (FileNotFoundError, ValueError):
         raise Refusal("Run the first deployment with the arbol-builds tool installed from the arbol candidate's "
