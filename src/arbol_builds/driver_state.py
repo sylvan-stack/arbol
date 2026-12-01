@@ -26,10 +26,11 @@ from .driver_admission import (
     Refusal,
     _exclusive,
     admission_fingerprint,
-    archive_boot_custody,
+    archive_custody,
     archive_terminal,
     canonical,
     canonical_uuid,
+    custody_archive,
     custody_loss,
     decode,
     deployment_mutex,
@@ -50,6 +51,8 @@ from .driver_admission import (
     valid_hash,
     valid_token,
     validate,
+    validate_retired,
+    verify_custody_archive,
     without_authority,
 )
 from .driver_payload import (
@@ -78,11 +81,12 @@ from .driver_process import (
     MIMO_CANDIDATE_HELPERS,
     AdministrativeOutput,
     Guardian,
-    boot_uuid,
+    identity_record,
     request_cancellation,
     run_administrative,
     supervise,
 )
+from .driver_termination import collect, terminate
 from .launcher import BUILD_PATTERN, Record, launch, open_use_guard, standard_descriptors, write_all
 
 
@@ -728,7 +732,7 @@ def begin(request: Request) -> Object:
             # Closing happens before custody inspection. Unknown obligations
             # retain their taint and same epoch; begin never cancels work.
             archive_pending = os.path.lexists(authority.folder / "archive" / "custody-pending.json")
-            if not _boot_recovery_pending(authority, control, candidate=request.candidate):
+            if not _termination_pending(authority, control, candidate=request.candidate):
                 reconcile(authority, control=control, persist_unknown=not archive_pending, candidate=request.candidate)
             _tainted(authority)
             return {"version": 1, "component": request.component, "session": request.session,
@@ -776,13 +780,13 @@ def _receipt(request: Request, authority: Authority, control: Object, gate: Gate
 
 @handler("drain")
 def drain(request: Request) -> Object:
-    # This bounds all explicit mutex/poll waits in this call. Inventory and
-    # identity verification remain bounded metadata work, not a process scan.
-    deadline = time.monotonic() + 20
     sent: set[tuple[int, str]] = set()
     with _component(request) as (authority, payload, gate):
-        boot = boot_uuid()
-        _recover_boot(request, boot, deadline)
+        # A closed all-four deployment first terminates the old processes and
+        # archives their custody (DRV-6.27); this bounds its own waits.
+        _recover_termination(request)
+        # This bounds all explicit mutex/poll waits of the component drain.
+        deadline = time.monotonic() + 20
         while True:
             lease = -1
             with authority.mutex(seconds=max(0, deadline - time.monotonic())):
@@ -798,12 +802,11 @@ def drain(request: Request) -> Object:
                     # interpreting absent active directories. No taint is cleared.
                     if lease >= 0 and os.path.lexists(authority.folder / "archive" / "custody-pending.json"):
                         archive_terminal(authority, lease, candidate=request.candidate)
-                    custody = reconcile(authority, control=control, boot=boot, candidate=request.candidate)
+                    custody = reconcile(authority, control=control, candidate=request.candidate)
                     if lease >= 0 and not custody.resolved and not custody.unknown:
                         # A registered live writer without any independent SH
                         # lease is custody loss, never evidence of quiescence.
-                        custody_loss(authority, invocation=token(), epoch=control["epoch"], boot=boot,
-                                     payload_sha256=None)
+                        custody_loss(authority, invocation=token(), epoch=control["epoch"], payload_sha256=None)
                         custody = Custody(custody.writers, custody.handoffs, custody.active, custody.pending, True)
                     tainted = _tainted(authority)
                     if lease >= 0 and custody.resolved and not tainted:
@@ -813,7 +816,7 @@ def drain(request: Request) -> Object:
                             raise Refusal("Maintenance control changed during drain.")
                         # The acquired EX description excludes every writer;
                         # recheck the exact graph before archival/receipt.
-                        custody = reconcile(authority, control=current, boot=boot, candidate=request.candidate)
+                        custody = reconcile(authority, control=current, candidate=request.candidate)
                         if not custody.resolved or _tainted(authority):
                             raise Refusal("Custody remains unresolved under exclusive admission.")
                         if custody.writers or custody.handoffs:
@@ -913,13 +916,29 @@ def _qualified_candidates(authorities: list[Authority], *, candidate: CandidateS
     return payloads
 
 
-def _rollout_record(path: Path) -> Object | None:
+def _rollout_record(path: Path, *, retired: bool = False) -> Object | None:
+    """The shared deployment record. Only ``deploy`` passes ``retired``: it may
+    read a finished record written before DRV-6.26 in order to archive it."""
     try:
         value = read(path)
     except FileNotFoundError:
         return None
+    if retired:
+        current = validate_retired("deployment", value)
+        if current != value and current["phase"] not in ("complete", "failed-closed"):
+            raise Refusal("An unfinished deployment predates process-termination recovery; it cannot resume.")
+        return current
     validate("deployment", value)
     return value
+
+
+RECOVERY_LIMIT = 256 * 1024
+RECOVERY_IDENTITIES = 2048
+CHECKPOINT_KEYS = ("session", "checkpoint", "registrySha256", "gateSha256", "callersSha256")
+
+
+def _custody_binding(record: Object) -> Object:
+    return {"version": 1, "kind": "deployment", "session": record["session"], "checkpoint": record["checkpoint"]}
 
 
 def _rollout_bindings(authorities: list[Authority], record: Object, *, allow_exclusive: bool = False,
@@ -936,17 +955,17 @@ def _rollout_bindings(authorities: list[Authority], record: Object, *, allow_exc
             normal = control == {"version": 1, "phase": "normal", "session": None, "epoch": row["nextEpoch"]}
         if not closed and not normal:
             raise Refusal("Deployment no longer has its unchanged closed or journaled normal tuple.")
-        archived = authority.folder / "boot-archive" / record["checkpoint"] / "normal-admissions"
+        archived = custody_archive(authority, _custody_binding(record)) / "normal-admissions"
         if recovering and os.path.lexists(archived):
             active = authority.folder / "normal-admissions"
             if os.path.lexists(active):
                 private_directory(active)
                 if not allow_normal_activity and next(active.iterdir(), None) is not None:
-                    raise Refusal("A new normal admission invalidates the boot checkpoint.")
-            admissions_digest = admission_fingerprint(authority, folder=archived)
+                    raise Refusal("A new normal admission invalidates the closed checkpoint.")
+            admissions_digest = admission_fingerprint(authority, folder=archived, retired=True)
         elif recovering and allow_normal_activity:
             # A verified completed inventory binds the originally absent marker
-            # directory; later normal admissions never reuse its boot authority.
+            # directory; later normal admissions never reuse its checkpoint.
             admissions_digest = sha256(canonical({"version": 1, "markers": []}))
         else:
             admissions_digest = admission_fingerprint(authority)
@@ -961,7 +980,7 @@ def _verify_rollout(registry: Path, authorities: list[Authority], record: Object
                     reopening: Object | None = None, allow_normal_activity: bool = False,
                     candidate: CandidateScope | None = None) -> tuple[Path, Object]:
     if allow_normal_activity and record["phase"] != "complete":
-        raise Refusal("A pending boot/reopen boundary cannot admit normal activity.")
+        raise Refusal("A pending termination/reopen boundary cannot admit normal activity.")
     folder = _rollout_folder(registry, record["session"], record["checkpoint"])
     registry_digest = sha256(canonical(authorities[0].identity))
     if record["registrySha256"] != registry_digest:
@@ -977,14 +996,14 @@ def _verify_rollout(registry: Path, authorities: list[Authority], record: Object
             or verify_gate(registry, candidate=candidate).digest != record["gateSha256"]):
         raise Refusal("Deployment gate/caller hashes changed.")
     checkpoint = read(folder / "checkpoint.json")
-    fields(checkpoint, "version kind session checkpoint registrySha256 gateSha256 callersSha256 oldBoot components")
+    fields(checkpoint, "version kind session checkpoint registrySha256 gateSha256 callersSha256 components")
     expected = {"version": 1, "kind": "driver-closed-checkpoint",
-                **{key: record[key] for key in ("session", "checkpoint", "registrySha256", "gateSha256", "callersSha256", "oldBoot")}}
+                **{key: record[key] for key in CHECKPOINT_KEYS}}
     if any(checkpoint.get(key) != value for key, value in expected.items()):
         raise Refusal("Closed checkpoint identity changed.")
     recovery = _recovery_journal(folder, record)
     if checkpoint["components"] != _rollout_bindings(
-            authorities, record, allow_exclusive=record["phase"] in ("boot-verified", "maintaining"),
+            authorities, record, allow_exclusive=record["phase"] in ("terminated", "maintaining"),
             recovering=recovery is not None, reopening=reopening, allow_normal_activity=allow_normal_activity):
         raise Refusal("Closed authorities, lock inodes or normal admissions changed after checkpoint.")
     return folder, checkpoint
@@ -1011,7 +1030,7 @@ def _stage_rollout(request: Request, gate: Object, callers_raw: bytes, provider:
         raise Refusal("Resume the existing deployment before starting another checkpoint.")
     if old is not None and old["phase"] != "complete" and old["session"] != request.session:
         raise Refusal("A different deployment session owns the closed fence.")
-    checkpoint, boot = token(), boot_uuid()
+    checkpoint = token()
     folder = _rollout_folder(request.registry, request.session, checkpoint, create=True)
     before = private_directory(folder / "before", create=True)
     staged = private_directory(folder / "staged", create=True)
@@ -1024,6 +1043,13 @@ def _stage_rollout(request: Request, gate: Object, callers_raw: bytes, provider:
         old_gate = None
     if old_gate is not None:
         _immutable(before / "gate.json", old_gate)
+    try:
+        # A superseded record, possibly in its pre-DRV-6.26 shape, is kept as evidence.
+        old_record = read_bytes(authorities[0].shared / "deployment.json")
+    except FileNotFoundError:
+        old_record = None
+    if old_record is not None:
+        _immutable(before / "deployment.json", old_record)
     rows: list[Object] = []
     public: list[Object] = []
     for authority, route in zip(authorities, gate["components"], strict=True):
@@ -1056,10 +1082,10 @@ def _stage_rollout(request: Request, gate: Object, callers_raw: bytes, provider:
                 "components": rows}
     _immutable(folder / "rollout.json", canonical(evidence))
     # The required token identifies this staging attempt. It is not a usable
-    # checkpoint until checkpoint.json and awaiting-boot are durably verified.
+    # checkpoint until checkpoint.json and awaiting-termination are durably verified.
     record = {"version": 1, "kind": "driver-gate-deployment", "session": request.session,
               "registrySha256": sha256(canonical(authorities[0].identity)), "gateSha256": sha256(gate_raw),
-              "callersSha256": sha256(callers_raw), "oldBoot": boot, "newBoot": None,
+              "callersSha256": sha256(callers_raw),
               "phase": "staged", "components": public, "checkpoint": checkpoint}
     validate("deployment", record)
     # Preserve prior taint bytes before the new unknown pre-gate baseline.
@@ -1073,7 +1099,7 @@ def _stage_rollout(request: Request, gate: Object, callers_raw: bytes, provider:
         control = authority.read("control")
         authority.write("control", {**control, "phase": "draining", "session": request.session})
         authority.write("taint", {"version": 1, "component": authority.component, "epoch": control["epoch"],
-                                  "boot": boot, "reason": "initial-deployment", "invocation": token(), "payloadSha256": None})
+                                  "reason": "initial-deployment", "invocation": token(), "payloadSha256": None})
     # Reference publication is guarded by all exact Build SH pins at the caller.
     publish(authorities[0].shared / "deployment.json", record)
     return record
@@ -1158,7 +1184,7 @@ def deploy(request: Request) -> Object:
             for authority in authorities:
                 stack.enter_context(authority.mutex())
             path = authorities[0].shared / "deployment.json"
-            record = _rollout_record(path)
+            record = _rollout_record(path, retired=True)
             if record is not None and record["phase"] != "complete" and record["session"] != request.session:
                 raise Refusal("A different deployment owns the closed fence.")
             same = (record is not None and record["session"] == request.session
@@ -1173,17 +1199,17 @@ def deploy(request: Request) -> Object:
             assert record is not None
             folder = _rollout_folder(request.registry, request.session, record["checkpoint"])
             try:
-                if record["phase"] in ("awaiting-boot", "boot-verified", "maintaining"):
-                    if record["phase"] == "awaiting-boot":
+                if record["phase"] in ("awaiting-termination", "terminated", "maintaining"):
+                    if record["phase"] == "awaiting-termination":
                         _verify_rollout(request.registry, authorities, record, candidate=_execution_scope(request))
                     else:
                         reopening = _reopen_record(folder, record)
                         _verify_rollout(request.registry, authorities, record, reopening=reopening, candidate=_execution_scope(request))
                         recovery = _recovery_journal(folder, record)
                         if recovery is None or recovery["phase"] != "complete":
-                            raise Refusal("Verified boot phase lacks completed recovery evidence.")
+                            raise Refusal("Terminated phase lacks completed recovery evidence.")
                         for authority in authorities:
-                            _verify_boot_archive(authority, record, record["newBoot"])
+                            verify_custody_archive(authority, _custody_binding(record))
                     return {"version": 1, "session": request.session, "phase": record["phase"],
                             "checkpoint": record["checkpoint"], "callersMayEnable": False}
                 evidence = read(folder / "rollout.json")
@@ -1211,16 +1237,14 @@ def deploy(request: Request) -> Object:
                 publish(path, record)
                 checkpoint_path = folder / "checkpoint.json"
                 if not checkpoint_path.exists():
-                    if boot_uuid() != record["oldBoot"]:
-                        raise Refusal("Kernel changed before the all-four checkpoint; restage closed.")
                     checkpoint = {"version": 1, "kind": "driver-closed-checkpoint",
-                                  **{key: record[key] for key in ("session", "checkpoint", "registrySha256", "gateSha256", "callersSha256", "oldBoot")},
+                                  **{key: record[key] for key in CHECKPOINT_KEYS},
                                   "components": _rollout_bindings(authorities, record)}
                     _immutable(checkpoint_path, canonical(checkpoint))
                 _verify_rollout(request.registry, authorities, record, candidate=_execution_scope(request))
-                record = {**record, "phase": "awaiting-boot"}
+                record = {**record, "phase": "awaiting-termination"}
                 publish(path, record)
-                return {"version": 1, "session": request.session, "phase": "awaiting-boot",
+                return {"version": 1, "session": request.session, "phase": "awaiting-termination",
                         "checkpoint": record["checkpoint"], "callersMayEnable": False}
             except BaseException:
                 # The public phase always remains closed. Only a pre-checkpoint
@@ -1233,174 +1257,114 @@ def deploy(request: Request) -> Object:
 
 def _recovery_journal(folder: Path, record: Object) -> Object | None:
     try:
-        value = read(folder / "recovery.json")
+        value = read(folder / "recovery.json", limit=RECOVERY_LIMIT)
     except FileNotFoundError:
         return None
-    fields(value, "version kind session checkpoint oldBoot newBoot phase components")
-    if (value["kind"] != "driver-boot-recovery" or value["phase"] not in ("prepared", "complete")
-            or any(value[key] != record[key] for key in ("session", "checkpoint", "oldBoot"))
-            or not canonical_uuid(value["newBoot"]) or value["newBoot"] == value["oldBoot"]
-            or (record["newBoot"] is not None and value["newBoot"] != record["newBoot"])
+    fields(value, "version kind session checkpoint phase terminated components")
+    if (value["kind"] != "driver-termination-recovery" or value["phase"] not in ("prepared", "complete")
+            or any(value[key] != record[key] for key in ("session", "checkpoint"))
+            or not isinstance(value["terminated"], list) or len(value["terminated"]) > RECOVERY_IDENTITIES
             or not isinstance(value["components"], list) or len(value["components"]) != len(COMPONENTS)):
-        raise Refusal("Boot recovery journal identity changed.")
+        raise Refusal("Termination recovery journal identity changed.")
+    for identity in value["terminated"]:
+        identity_record(identity)
     for component, row in zip(COMPONENTS, value["components"], strict=True):
         if (not isinstance(row, dict) or set(row) != {"component", "phase"}
                 or row["component"] != component or row["phase"] not in ("pending", "archived")):
-            raise Refusal("Boot recovery journal component changed.")
+            raise Refusal("Termination recovery journal component changed.")
     if value["phase"] == "complete" and any(row["phase"] != "archived" for row in value["components"]):
-        raise Refusal("Incomplete boot recovery cannot claim completion.")
+        raise Refusal("Incomplete termination recovery cannot claim completion.")
     return value
 
 
-def _boot_recovery_pending(authority: Authority, control: Object, *,
-                           candidate: CandidateScope | None = None) -> bool:
-    """Preserve a verified closed checkpoint before its first recovery journal.
+def _termination_pending(authority: Authority, control: Object, *,
+                         candidate: CandidateScope | None = None) -> bool:
+    """Preserve a verified closed checkpoint until drain terminates and archives.
 
     The caller holds this component mutex; rollout mutation/recovery requires
-    all four. This only defers custody interpretation, never proves a new boot
-    or grants exclusive admission. Drain retains that verification/archival.
+    all four. This only defers custody interpretation; it never grants
+    exclusive admission. Drain retains the termination and archival.
     """
     record = _rollout_record(authority.shared / "deployment.json")
-    if record is None or record["phase"] != "awaiting-boot":
+    if record is None or record["phase"] != "awaiting-termination":
         return False
     if control["phase"] != "draining" or control["session"] != record["session"]:
-        raise Refusal("Pending boot recovery has a different closed session.")
+        raise Refusal("Pending termination recovery has a different closed session.")
     authorities = [authority if component == authority.component else Authority(authority.registry, component)
                    for component in COMPONENTS]
-    folder, _ = _verify_rollout(authority.registry, authorities, record, candidate=candidate)
-    journal = _recovery_journal(folder, record)
-    if record["newBoot"] is not None and journal is None:
-        raise Refusal("Published boot recovery has no matching private journal.")
-    # A valid awaiting-boot checkpoint protects the old custody/taint even when
-    # no drain has yet published recovery.json. Reconciliation against a new
-    # boot here would replace that evidence before drain can archive it.
+    _verify_rollout(authority.registry, authorities, record, candidate=candidate)
+    # A valid awaiting-termination checkpoint protects the old custody/taint
+    # until drain archives it; reconciling here would replace that evidence.
     return True
 
 
-def _recover_boot(request: Request, current_boot: str, deadline: float) -> None:
-    """Production drain-only path: current_boot comes solely from boot_uuid().
+def _recover_termination(request: Request) -> None:
+    """Drain-only: terminate the old processes and archive all four custody trees.
 
-    There is no command option, environment override or simulated boot provider.
-    This proves only old local process termination on the qualified platform;
-    Driver metadata/vendor recovery and continuity checks remain independent.
+    Under the deployment mutex, all four control mutexes and all four
+    exclusive admission leases (DRV-6.27). A held lease refuses and keeps the
+    same checkpoint for a later call. Driver metadata/vendor recovery and
+    continuity checks remain independent.
     """
-    if not canonical_uuid(current_boot):
-        raise Refusal("Kernel boot identity is unavailable.")
     shared = request.registry / ".driver-qualification"
     observed = _rollout_record(shared / "deployment.json")
     if observed is None or observed["phase"] == "complete":
         return
     if observed["session"] != request.session:
-        raise Refusal("A different closed deployment owns boot recovery.")
-    if observed["phase"] not in ("awaiting-boot", "boot-verified", "maintaining"):
+        raise Refusal("A different closed deployment owns termination recovery.")
+    if observed["phase"] not in ("awaiting-termination", "terminated", "maintaining"):
         raise Refusal("Complete or restage the closed deployment before drain.")
-    if current_boot == observed["oldBoot"]:
-        raise Refusal("A genuine kernel boot transition after the closed checkpoint is required.")
     with deployment_mutex(request.registry):
         authorities = [Authority(request.registry, component) for component in COMPONENTS]
         payloads = _qualified_candidates(authorities, candidate=request.candidate, stage=request.stage)
         gate = _request_gate(request)
         with _request_pins(request, [gate.provider, *payloads]), ExitStack() as stack:
             for authority in authorities:
-                stack.enter_context(authority.mutex(seconds=max(0, deadline - time.monotonic())))
+                stack.enter_context(authority.mutex())
             record = _rollout_record(shared / "deployment.json")
             if record != observed:
-                raise Refusal("Deployment changed during boot recovery.")
+                raise Refusal("Deployment changed during termination recovery.")
             folder = _rollout_folder(request.registry, record["session"], record["checkpoint"])
             journal = _recovery_journal(folder, record)
-            if journal is not None and journal["newBoot"] != current_boot:
-                publish(shared / "deployment.json", {**record, "phase": "failed-closed"})
-                raise Refusal("Kernel changed again during recovery; restage a fresh closed boundary.")
-            if record["newBoot"] is not None and journal is None:
-                raise Refusal("Published boot recovery has no matching private journal.")
+            binding = _custody_binding(record)
+            _verify_rollout(request.registry, authorities, record, candidate=_execution_scope(request))
+            for authority, payload in zip(authorities, payloads, strict=True):
+                verify_acceptance(authority, payload, candidate=gate.candidate)
+            if record["phase"] in ("terminated", "maintaining"):
+                if journal is None or journal["phase"] != "complete":
+                    raise Refusal("The terminated phase lacks its exact completed archive chain.")
+                for authority in authorities:
+                    verify_custody_archive(authority, binding)
+                return
+            leases: list[int] = []
             try:
-                _verify_rollout(request.registry, authorities, record, candidate=_execution_scope(request))
-                for authority, payload in zip(authorities, payloads, strict=True):
-                    verify_acceptance(authority, payload, candidate=gate.candidate)
-                if record["phase"] in ("boot-verified", "maintaining"):
-                    if (journal is None or journal["phase"] != "complete" or record["newBoot"] != current_boot):
-                        raise Refusal("Boot verification lacks its exact completed archive chain.")
-                    for authority in authorities:
-                        _verify_boot_archive(authority, record, current_boot)
-                    return
-                # Acquire every independent EX lease before publishing/clearing
-                # any old obligation. New-boot holders remain unresolved.
-                leases: list[int] = []
                 for authority in authorities:
                     descriptor = authority.lease(exclusive=True)
                     stack.callback(os.close, descriptor)
                     leases.append(descriptor)
-                if journal is None:
-                    journal = {"version": 1, "kind": "driver-boot-recovery",
-                               **{key: record[key] for key in ("session", "checkpoint", "oldBoot")},
-                               "newBoot": current_boot, "phase": "prepared",
-                               "components": [{"component": component, "phase": "pending"} for component in COMPONENTS]}
-                    _immutable(folder / "recovery.json", canonical(journal))
-                record = {**record, "newBoot": current_boot}
-                publish(shared / "deployment.json", record)
-                for index, (authority, descriptor) in enumerate(zip(authorities, leases, strict=True)):
-                    archive_boot_custody(authority, descriptor, record, current_boot)
-                    _verify_boot_archive(authority, record, current_boot)
-                    rows = [dict(row) for row in journal["components"]]
-                    rows[index]["phase"] = "archived"
-                    journal = {**journal, "components": rows}
-                    publish(folder / "recovery.json", journal)
-                _verify_rollout(request.registry, authorities, record, candidate=_execution_scope(request))
-                journal = {**journal, "phase": "complete"}
-                publish(folder / "recovery.json", journal)
-                publish(shared / "deployment.json", {**record, "phase": "boot-verified"})
             except BlockingIOError:
-                # Existing independent leases are not failure/termination proof.
-                # Preserve the same recoverable checkpoint for a later call.
-                raise Refusal("An independent component lease still blocks boot recovery.") from None
-            except Exception:
-                # A prepared journal can resume a crash. Invalid evidence is
-                # never converted into an empty successful receipt.
-                raise
-
-
-def _verify_boot_archive(authority: Authority, record: Object, current_boot: str, *, allow_normal: bool = False) -> None:
-    destination = private_directory(authority.folder / "boot-archive" / record["checkpoint"])
-    inventory = read(destination / "inventory.json")
-    fields(inventory, "version kind component session checkpoint oldBoot newBoot entries")
-    complete = read(destination / "complete.json")
-    if (inventory["kind"] != "driver-boot-custody" or inventory["component"] != authority.component
-            or any(inventory[key] != record[key] for key in ("session", "checkpoint", "oldBoot"))
-            or inventory["newBoot"] != current_boot
-            or complete != {"version": 1, "kind": "driver-boot-custody-complete",
-                            "inventorySha256": sha256(canonical(inventory))}):
-        raise Refusal("Completed boot archive identity changed.")
-    names = ("writers", "handoffs", "normal-admissions", "archive", "taint.json", "maintenance.json")
-    if not isinstance(inventory["entries"], list) or len(inventory["entries"]) != len(names):
-        raise Refusal("Boot archive inventory changed.")
-    for name, row in zip(names, inventory["entries"], strict=True):
-        if (not isinstance(row, dict) or set(row) != {"name", "present", "device", "inode", "sha256"}
-                or row["name"] != name or type(row["present"]) is not bool):
-            raise Refusal("Boot archive entry changed.")
-        target = destination / name
-        if row["present"]:
-            if (type(row["device"]) is not int or row["device"] < 0
-                    or type(row["inode"]) is not int or row["inode"] < 0):
-                raise Refusal("Boot archive entry identity is invalid.")
-            info = target.lstat()
-            if (info.st_dev, info.st_ino) != (row["device"], row["inode"]):
-                raise Refusal("Boot archive entry identity changed.")
-            if name in names[:4]:
-                private_directory(target)
-                if row["sha256"] is not None:
-                    raise Refusal("Invalid directory archive hash.")
-            elif not valid_hash(row["sha256"]) or sha256(read_bytes(target)) != row["sha256"]:
-                raise Refusal("Boot archive metadata bytes changed.")
-        elif (any(row[key] is not None for key in ("device", "inode", "sha256")) or os.path.lexists(target)):
-            raise Refusal("Absent boot archive entry changed.")
-    for name in ("writers", "handoffs", "normal-admissions"):
-        folder = private_directory(authority.folder / name)
-        if not allow_normal and next(folder.iterdir(), None) is not None:
-            raise Refusal("Unexpected post-checkpoint writer/admission remains fenced.")
-    if os.path.lexists(authority.folder / "taint.json"):
-        taint = authority.read("taint")
-        if not allow_normal or taint["component"] != authority.component or taint["reason"] != "legacy":
-            raise Refusal("A new custody taint cannot be cleared by an old boot checkpoint.")
+                # A held lease is cooperative work in progress, not termination proof.
+                raise Refusal("An independent component lease still blocks termination recovery.") from None
+            terminated = terminate(collect(request.registry, authorities))
+            if journal is None:
+                if len(terminated) > RECOVERY_IDENTITIES:
+                    raise Refusal("Too many terminated processes for one recovery journal.")
+                journal = {"version": 1, "kind": "driver-termination-recovery",
+                           "session": record["session"], "checkpoint": record["checkpoint"],
+                           "phase": "prepared", "terminated": terminated,
+                           "components": [{"component": component, "phase": "pending"} for component in COMPONENTS]}
+                publish(folder / "recovery.json", journal, limit=RECOVERY_LIMIT)
+            for index, (authority, descriptor) in enumerate(zip(authorities, leases, strict=True)):
+                archive_custody(authority, descriptor, binding)
+                verify_custody_archive(authority, binding)
+                rows = [dict(row) for row in journal["components"]]
+                rows[index]["phase"] = "archived"
+                journal = {**journal, "components": rows}
+                publish(folder / "recovery.json", journal, limit=RECOVERY_LIMIT)
+            _verify_rollout(request.registry, authorities, record, candidate=_execution_scope(request))
+            journal = {**journal, "phase": "complete"}
+            publish(folder / "recovery.json", journal, limit=RECOVERY_LIMIT)
+            publish(shared / "deployment.json", {**record, "phase": "terminated"})
 
 
 @dataclass
@@ -1528,8 +1492,8 @@ def _closed_attempt(authority: Authority, request: Request, payload: Payload, ga
         raise Refusal("Unresolved metadata custody remains fenced.")
     deployment = _rollout_record(authority.shared / "deployment.json")
     if deployment is not None and deployment["phase"] != "complete" and (
-            deployment["session"] != request.session or deployment["phase"] not in ("boot-verified", "maintaining")):
-        raise Refusal("All-four deployment has not verified its closed boot boundary.")
+            deployment["session"] != request.session or deployment["phase"] not in ("terminated", "maintaining")):
+        raise Refusal("All-four deployment has not terminated its old processes.")
     raw = read_bytes(authority.folder / "maintenance.json")
     receipt = decode(raw)
     validate("maintenance", receipt)
@@ -2088,7 +2052,7 @@ def _verified_complete(registry: Path, authorities: list[Authority], payloads: l
     if record["phase"] != "complete" or reopening is None or reopening["phase"] != "complete":
         raise Refusal("All-four normal completion has no exact durable journal.")
     for authority in authorities:
-        _verify_boot_archive(authority, record, record["newBoot"], allow_normal=True)
+        verify_custody_archive(authority, _custody_binding(record), allow_normal=True)
     _verify_rollout(registry, authorities, record, reopening=reopening, allow_normal_activity=True,
                     candidate=gate.candidate)
     for authority, payload, row in zip(authorities, payloads, reopening["components"], strict=True):
@@ -2109,7 +2073,7 @@ def _complete_deployment(request: Request) -> Object | None:
     observed = _rollout_record(shared / "deployment.json")
     if observed is None or observed["phase"] == "complete":
         return None
-    if observed["session"] != request.session or observed["phase"] not in ("boot-verified", "maintaining"):
+    if observed["session"] != request.session or observed["phase"] not in ("terminated", "maintaining"):
         raise Refusal("The exact verified deployment must own all-four completion.")
     pending_status = {"phase": "exclusive", "deployment": "awaiting-components", "callersMayEnable": False}
     with deployment_mutex(request.registry):

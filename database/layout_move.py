@@ -1451,7 +1451,6 @@ def verify_driver_destination(prepared: dict[str, Any], *, ready: bool = False) 
     """Read the existing closed Driver deployment and exact selected authority at its destination."""
     admission = move_provider_module("driver_admission")
     payloads = move_provider_module("driver_payload")
-    process = move_provider_module("driver_process")
     registry = Path(prepared["targetRegistry"])
     owner_directory(registry)
     staged = prepared["stage"]
@@ -1467,10 +1466,9 @@ def verify_driver_destination(prepared: dict[str, Any], *, ready: bool = False) 
     admission.validate("deployment", deployment)
     closed = deployment["phase"] == "maintaining"
     if (deployment["phase"] not in ("maintaining", "complete") or (ready and closed)
-            or (closed and deployment["newBoot"] != process.boot_uuid())
             or deployment["gateSha256"] != gate.digest
             or deployment["registrySha256"] != admission.sha256(admission.canonical(first.identity))):
-        raise RecoveryError("The destination lacks the exact closed Driver deployment and boot readback.")
+        raise RecoveryError("The destination lacks the exact closed Driver deployment readback.")
     deployed = {item["component"]: item for item in deployment["components"]}
     selected_payloads = []
     for row in gate.document["components"]:
@@ -1626,7 +1624,7 @@ def start_move_database(paths: MovePaths, session: str, record: dict[str, Any], 
 
 
 def unload_retired_launch_job(paths: MovePaths, folder: int) -> None:
-    """Resume after a Driver boot boundary that reloaded the unchanged old plist."""
+    """Resume after an interruption that reloaded the unchanged old plist."""
     service = database_service(paths)
     if service is None or optional_move_document(folder, STARTED_RECORD) is not None:
         return

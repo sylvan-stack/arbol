@@ -921,8 +921,8 @@ def custody_archive(authority: Authority, binding: Object) -> Path:
     if (binding["kind"] not in ("deployment", "recovery") or not canonical_uuid(binding["session"])
             or not valid_token(binding["checkpoint"])):
         refuse()
-    name = ("custody-deployment-" + binding["checkpoint"] if binding["kind"] == "deployment"
-            else "custody-recovery-" + binding["session"])
+    name: str = ("custody-deployment-" + binding["checkpoint"] if binding["kind"] == "deployment"
+                 else "custody-recovery-" + binding["session"])
     return authority.folder / "archive" / name
 
 
