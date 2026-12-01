@@ -40,16 +40,19 @@ RECEIPT_LIMIT = 64 * 1024
 
 
 def _bound_packages(registry: Path, home: Path, install: Object, gate: Gate, *,
-                    allow_standalone_codex: bool = False) -> dict[str, Payload]:
+                    allow_standalone_codex: bool = False, launchers: Path | None = None) -> dict[str, Payload]:
+    """The installed packages the record binds, with each gate launcher in `launchers` (~/.arbol/bin unless the
+    first deployment names the folder the installation record was written with)."""
     # allow_standalone_codex is kept for its callers: the gate launcher in ~/.arbol/bin is the command on PATH,
     # with no ~/.local/bin link that could name the standalone Codex helper instead (ARC-5.14).
     del allow_standalone_codex
+    folder = launcher_directory(home) if launchers is None else launchers
     state_root = installation_root(home) / "driver-state" / install["session"]
     _verify_state(state_root, install["components"], empty=False)
     packages = {"arbol": gate.provider}
     for row, gate_row in zip(install["components"], gate.document["components"], strict=True):
         component = row["component"]
-        launcher = launcher_directory(home) / component
+        launcher = folder / component
         state = state_root / component.removeprefix("arbol-").removesuffix("-driver")
         raw = driver_route_bytes(launcher)
         if (row["launcher"] != str(launcher) or row["stateDirectory"] != str(state)

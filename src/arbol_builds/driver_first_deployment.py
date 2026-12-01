@@ -13,6 +13,9 @@ by digest, registers itself with the four Driver candidates that write the
 DRV-6.26 record shapes, closes all four components, terminates the old
 processes and archives their custody (DRV-6.27), then publishes the new gate,
 launchers, acceptances and installation record and reopens with new epochs.
+The new launchers are written in ``~/.arbol/bin`` (ARC-5.14), also when the
+installed record names the retired ``~/Applications/Arbol/bin``; the old
+launchers there are left for the relocation's archive.
 No mixed cohort ever runs. Afterwards every operation uses the installed
 provider. Driver state directories and native provider files stay in place.
 """
@@ -25,7 +28,7 @@ from contextlib import ExitStack
 from pathlib import Path
 from pwd import getpwuid
 
-from arbol_installation.paths import build_registry
+from arbol_installation.paths import build_registry, launcher_directory, legacy_launchers, prepare_private
 
 from .driver_admission import (
     COMPONENTS,
@@ -142,18 +145,30 @@ def _validate_receipt(value: Object, session: str) -> None:
             raise Refusal("A first deployment receipt row is invalid.")
 
 
-def _plan(registry: Path, before: Object, packages: dict[str, Payload]) -> tuple[bytes, Object, bytes, dict[str, bytes]]:
-    """The new gate, installation record, promotion and launcher bytes for the candidate cohort."""
+def _recorded_launchers(home: Path, installed: Object) -> Path:
+    """The one folder the installed record's launchers are in: ~/.arbol/bin, or the retired
+    ~/Applications/Arbol/bin of an installation made before 1 December 2026."""
+    folders = {Path(row["launcher"]).parent for row in installed["components"]}
+    if len(folders) != 1 or not folders <= {launcher_directory(home), legacy_launchers(home)}:
+        raise Refusal("The installed Driver launchers are not in one known launcher folder.")
+    return folders.pop()
+
+
+def _plan(registry: Path, home: Path, before: Object,
+          packages: dict[str, Payload]) -> tuple[bytes, Object, bytes, dict[str, bytes]]:
+    """The new gate, installation record, promotion and launcher bytes for the candidate cohort, with every
+    launcher in ~/.arbol/bin."""
     provider = packages["arbol"]
-    sources = {row["component"]: driver_launcher_source(str(registry), row["component"], row["launcher"], provider,
-                                                         state_directory=Path(row["stateDirectory"]))
+    launchers = {row["component"]: str(launcher_directory(home) / row["component"]) for row in before["components"]}
+    sources = {row["component"]: driver_launcher_source(str(registry), row["component"], launchers[row["component"]],
+                                                         provider, state_directory=Path(row["stateDirectory"]))
                for row in before["components"]}
     gate_raw = canonical({"version": 1, "kind": "driver-gate", "providerPayloadSha256": provider.digest,
-                          "components": [{"component": row["component"], "launcher": row["launcher"],
+                          "components": [{"component": row["component"], "launcher": launchers[row["component"]],
                                           "launcherSha256": sha256(sources[row["component"]])}
                                          for row in before["components"]]})
     staged = {**before, "gateSha256": sha256(gate_raw),
-              "components": [{**row, "build": packages[row["component"]].build,
+              "components": [{**row, "launcher": launchers[row["component"]], "build": packages[row["component"]].build,
                               "payloadSha256": packages[row["component"]].digest,
                               "launcherSha256": sha256(sources[row["component"]]), "epoch": token()}
                              for row in before["components"]]}
@@ -199,7 +214,8 @@ def first_deployment(registry: Path, session: str, action: str, folders: list[Pa
         gate = verify_gate(registry)
         if current["phase"] != "complete" or current["gateSha256"] != gate.digest:
             raise Refusal("The installed gate differs from the installation record.")
-        old_packages = _bound_packages(registry, home, current, gate, allow_standalone_codex=True)
+        old_packages = _bound_packages(registry, home, current, gate, allow_standalone_codex=True,
+                                       launchers=_recorded_launchers(home, current))
         old_promotion = canonical(_promotion(registry, current, old_packages))
         if (sha256(old_promotion) != current["promotionSha256"]
                 or read_bytes(_promotion_path(shared, current), limit=RECEIPT_LIMIT) != old_promotion):
@@ -220,7 +236,7 @@ def first_deployment(registry: Path, session: str, action: str, folders: list[Pa
         updated = register_candidates([named[name] for name in REGISTRATION_COMPONENTS], registry,
                                       installed=old_packages, provider=True)
         packages = {name: updated[name] for name in REGISTRATION_COMPONENTS}
-        gate_raw, after, promotion_raw, _ = _plan(registry, current, packages)
+        gate_raw, after, promotion_raw, _ = _plan(registry, home, current, packages)
         private_directory(folder, create=True)
         private_directory(evidence, create=True)
         # The installation record and gate may predate DRV-6.26; keep their exact bytes.
@@ -271,7 +287,7 @@ def _resume(registry: Path, home: Path, receipt: Object, current: Object, named:
         packages[name] = registered(registry, name, build)
     if packages["arbol"].digest != receipt["provider"]["payloadSha256"]:
         raise Refusal("The registered arbol candidate differs from the recorded provider.")
-    recomputed_gate, _, recomputed_promotion, sources = _plan(registry, before, packages)
+    recomputed_gate, _, recomputed_promotion, sources = _plan(registry, home, before, packages)
     if recomputed_gate != gate_raw or recomputed_promotion != promotion_raw:
         raise Refusal("The candidate cohort no longer produces the recorded gate and promotion.")
     # The old provider runs the Drivers until the new gate is published, the candidate after.
@@ -355,9 +371,14 @@ def _resume(registry: Path, home: Path, receipt: Object, current: Object, named:
             route = Path(row["launcher"])
             desired = (sources[row["component"]], 0o755)
             existing = driver_route_bytes(route)
+            old = next(item for item in before["components"] if item["component"] == row["component"])
             if existing != desired:
-                if existing is None or sha256(existing[0]) != next(
-                        old["launcherSha256"] for old in before["components"] if old["component"] == row["component"]):
+                if Path(old["launcher"]) != route:
+                    # Recorded in the retired folder: the new launcher is written beside no other.
+                    if existing is not None:
+                        raise Refusal(f"{row['component']} launcher changed outside the first deployment.")
+                    prepare_private(route.parent, home)
+                elif existing is None or sha256(existing[0]) != old["launcherSha256"]:
                     raise Refusal(f"{row['component']} launcher changed outside the first deployment.")
                 publish_driver_route(route, existing, desired)
         gate_path = shared / "gate.json"
