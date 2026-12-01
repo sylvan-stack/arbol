@@ -7,6 +7,8 @@ import subprocess
 from contextlib import ExitStack
 from pathlib import Path
 
+from arbol_installation.paths import browser_launcher
+
 from .driver_admission import sync_directory
 from .launcher import Record
 from .service import (
@@ -54,7 +56,7 @@ def archive_launcher(home: Path) -> None:
         if os.path.lexists(destination):
             signed_launcher(destination, receipt["launcherSha256"])
             return
-        launcher = home / "Applications/Arbol Browser/bin/arbol-browser"
+        launcher = browser_launcher(home)
         data = signed_launcher(launcher, receipt["launcherSha256"])
         atomic_write(str(destination), data, 0o755, durable=True)
 
@@ -64,10 +66,10 @@ def browser_route(home: Path, source: str, target: str, guards: ExitStack) -> Re
     guards.enter_context(browser_lock(support / "selection.lock"))
     for build in sorted((source, target)):
         guards.enter_context(browser_lock(support / "uses" / build))
-    launcher = home / "Applications/Arbol Browser/bin/arbol-browser"
-    alias = home / ".local/bin/arbol-browser"
-    if not alias.is_symlink() or alias.lstat().st_uid != os.getuid() or Path(os.readlink(alias)) != launcher:
-        raise ValueError("The installed Browser PATH entry differs from its stable launcher.")
+    launcher = browser_launcher(home)
+    # The launcher is itself the command on PATH (ARC-5.14); "aliasBefore" keeps the journal format.
+    if launcher.is_symlink() or launcher.lstat().st_uid != os.getuid():
+        raise ValueError("The installed Browser command differs from its stable launcher.")
     sides = []
     for build in (source, target):
         receipt = browser_release_receipt(home, build)
@@ -100,7 +102,7 @@ def complete_browser_transaction(home: Path, transaction: Record) -> None:
     before, after = transaction["before"], transaction["after"]
     selected = browser_document(support / "selected.json")[0]
     backup = support / "install-previous-launcher"
-    launcher = home / "Applications/Arbol Browser/bin/arbol-browser"
+    launcher = browser_launcher(home)
     digest = browser_file_digest(launcher, LAUNCHER_LIMIT, 0o755)
     if selected == before["selection"] and digest == after["launcherSha256"]:
         original = signed_launcher(backup, before["launcherSha256"])
@@ -116,7 +118,7 @@ def complete_browser_transaction(home: Path, transaction: Record) -> None:
 
 def restore_browser(home: Path, transaction: Record, original: bytes, previous: bytes) -> None:
     support = browser_support(home)
-    launcher = home / "Applications/Arbol Browser/bin/arbol-browser"
+    launcher = browser_launcher(home)
     journal = support / "install-transaction.json"
     backup = support / "install-previous-launcher"
     atomic_write(str(backup), original, 0o755, durable=True)

@@ -15,7 +15,13 @@ from contextlib import ExitStack, contextmanager, suppress
 from pathlib import Path
 from typing import Any
 
-from arbol_installation.paths import build_payload_directory, build_registry
+from arbol_installation.paths import (
+    build_payload_directory,
+    build_registry,
+    launcher_directory,
+    native_rollback_archive,
+    prepare_private,
+)
 
 from .candidates import candidate_lease, managed_run, promotion_run
 from .config import (
@@ -33,7 +39,6 @@ from .config import (
     native_number,
 )
 from .driver_admission import COMPONENTS as DRIVERS
-from .driver_admission import sync_directory
 from .launcher import Record, backend_fits, executable_entry
 from .mutation import with_mutation_lock
 from .schema_state import read_schema
@@ -225,7 +230,7 @@ def check_installed_compatibility(home: Path, record: Record) -> None:
             )
     if component in DRIVERS and (
         record.get("dataFormat") != 1
-        or _keep_driver_gate(str(home / "Applications/Arbol/bin"), str(build_registry(home)), component)
+        or _keep_driver_gate(str(launcher_directory(home)), str(build_registry(home)), component)
     ):
         raise ValueError(
             f"{component} Build {record['build']} requires the registered driver-state deployment "
@@ -275,35 +280,18 @@ def exchange_runtime_entry(folder: Path, record: Mapping[str, Any]) -> str:
 def publish_exchange_route(
     home: Path, before: tuple[bytes, int] | None, after: tuple[bytes, int] | None,
 ) -> None:
-    route = home / "Applications/Arbol/bin" / LEGACY_EXCHANGE_ROUTE
-    alias = home / ".local/bin" / LEGACY_EXCHANGE_ROUTE
-    link = None
-    if os.path.lexists(alias):
-        if not alias.is_symlink() or alias.resolve() != route:
-            raise ValueError(f"Unrecognized Exchange command alias: {alias}")
-        link = os.readlink(alias)
+    # The command is found through ~/.arbol/bin on PATH; no link is written anywhere (ARC-5.14).
+    route = launcher_directory(home) / LEGACY_EXCHANGE_ROUTE
     try:
         publish_driver_route(route, before, after)
-        if after is None and link is not None:
-            alias.unlink()
-            sync_directory(alias.parent)
-        elif after is not None and link is None:
-            alias.symlink_to(route)
-            sync_directory(alias.parent)
     except BaseException:
-        if link is not None and not os.path.lexists(alias):
-            alias.symlink_to(link)
-            sync_directory(alias.parent)
-        elif link is None and alias.is_symlink() and alias.resolve() == route:
-            alias.unlink()
-            sync_directory(alias.parent)
         if driver_route_bytes(route) == after and after != before:
             publish_driver_route(route, after, before)
         raise
 
 
 def retire_exchange_route(home: Path, build: str) -> None:
-    route = home / "Applications/Arbol/bin" / LEGACY_EXCHANGE_ROUTE
+    route = launcher_directory(home) / LEGACY_EXCHANGE_ROUTE
     before = driver_route_bytes(route)
     if before is not None:
         marker = re.search(rb"^# stable-payload (.+)$", before[0], re.MULTILINE)
@@ -329,18 +317,13 @@ def install_tools(home: Path, folder: Path, target: Path, record: Record) -> Non
     has_legacy_exchange = component == "arbol" and exchange_runtime_entry(folder, record) == LEGACY_EXCHANGE_ENTRY
     if has_legacy_exchange:
         entries[LEGACY_EXCHANGE_ROUTE] = LEGACY_EXCHANGE_ENTRY
-    bin_dir = home / "Applications/Arbol/bin"
-    aliases = home / ".local/bin"
-    bin_dir.mkdir(parents=True, exist_ok=True)
-    aliases.mkdir(parents=True, exist_ok=True)
+    bin_dir = prepare_private(launcher_directory(home), home)
     previous: dict[Path, tuple[bytes, int] | None] = {}
     launchers = {}
     for name, entry in entries.items():
-        route, alias = bin_dir / name, aliases / name
+        route = bin_dir / name
         if executable_entry(str(folder), entry) is None:
             raise ValueError(f"The candidate is missing {entry}.")
-        if os.path.lexists(alias) and not (alias.is_symlink() and alias.resolve() == route):
-            raise ValueError(f"Move the existing command alias before promotion: {alias}")
         if os.path.lexists(route):
             if not route.is_file() or route.is_symlink():
                 raise ValueError(f"Unexpected stable launcher: {route}")
@@ -368,22 +351,15 @@ def install_tools(home: Path, folder: Path, target: Path, record: Record) -> Non
         staged_record = Path(record_dir) / "record"
         stage_record(staged_record, folder, record)
         installed_routes = []
-        installed_aliases = []
         staged.rename(payload)
         try:
             staged_record.rename(target)
             for route, contents in launchers.items():
                 installed_routes.append(route)
                 atomic_write(str(route), contents, 0o755, durable=True)
-                alias = aliases / route.name
-                if not alias.is_symlink():
-                    alias.symlink_to(route)
-                    installed_aliases.append(alias)
             if component == "arbol" and not has_legacy_exchange:
                 retire_exchange_route(home, build)
         except BaseException:
-            for alias in reversed(installed_aliases):
-                alias.unlink()
             for route in reversed(installed_routes):
                 earlier = previous[route]
                 if earlier is None:
@@ -430,7 +406,7 @@ def tool_launcher(home: Path, payload: Path, name: str, entry: str, record: Reco
 
 
 def native_archive(home: Path, component: str, build: str) -> Path:
-    return home / ".local/lib/sylvan-stack/arbol/rollback-apps" / component / build
+    return native_rollback_archive(home) / component / build
 
 
 def verify_native(bundle: Path, expected: NativeBundle, build: str | None) -> None:

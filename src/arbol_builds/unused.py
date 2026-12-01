@@ -17,7 +17,13 @@ from pathlib import Path
 from typing import Any
 
 from arbol_installation.admission import Admission, AdmissionRefusal, runtime_folder
-from arbol_installation.paths import EXCHANGE_RUNTIME_COMMAND, build_payload_directory, installation_root
+from arbol_installation.paths import (
+    EXCHANGE_RUNTIME_COMMAND,
+    browser_mounts,
+    build_payload_directory,
+    installation_root,
+    launcher_directory,
+)
 
 from .config import Locations
 from .driver_admission import sync_directory
@@ -143,7 +149,7 @@ def _profile_claims(home: Path, profile: Path, instance: str) -> list[Record]:
                 or not browser_release_number(claim.get("build")) or not browser_sha(claim.get("productDigest"))):
             raise ValueError("Browser Claim differs from its profile.")
         build = claim["build"]
-        root = home / "Applications/Arbol Browser/.mounted/arbol-browser" / build
+        root = browser_mounts(home) / build
         uses = browser_support(home) / "uses" / build
         # Existing preview evidence may use an isolated Build. Only the exact
         # installed path and corresponding original guard name an installed image.
@@ -181,7 +187,7 @@ def _browser_references(home: Path) -> Iterator[set[str]]:
             locks.enter_context(browser_lock(profile / "owner.lock"))
             claims = _profile_claims(home, profile, instance)
             installed = [claim for claim in claims if claim.get("buildRoot") ==
-                         str(home / "Applications/Arbol Browser/.mounted/arbol-browser" / claim["build"])]
+                         str(browser_mounts(home) / claim["build"])]
             referenced.update(claim["build"] for claim in installed)
             marker = _browser_document(profile / "engine.json")
             if marker is not None:
@@ -255,7 +261,7 @@ def prune_browser_releases(home: Path, selected_build: str, selected_sha: str) -
                 with browser_lock(guard, retiring=True), _browser_references(home) as references:
                     receipt = browser_release_receipt(home, build)
                     image = support / "images" / f"{build}.dmg"
-                    mounted = home / "Applications/Arbol Browser/.mounted/arbol-browser" / build / "app"
+                    mounted = browser_mounts(home) / build / "app"
                     original = os.path.lexists(image)
                     if original and browser_file_digest(image, 1073741824) != receipt["imageSha256"]:
                         raise ValueError("Historical Browser image differs from its verified receipt.")
@@ -417,7 +423,7 @@ def usage_snapshot(paths: Locations, schema: SchemaState) -> Usage:
     else:
         command = [legacy, "list"]
     try:
-        if Path(paths.bin).resolve() != (Path.home() / ".local/bin").resolve():
+        if Path(paths.bin).resolve() != launcher_directory().resolve():
             command += ["--bin-dir", os.path.abspath(paths.bin)]
         answer = subprocess.run(command, stdin=subprocess.DEVNULL, capture_output=True,
                                 timeout=LIST_SECONDS, check=False)

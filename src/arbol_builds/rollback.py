@@ -14,7 +14,13 @@ from collections.abc import Iterable, Iterator
 from contextlib import ExitStack, suppress
 from pathlib import Path
 
-from arbol_installation.paths import build_payload_directory, build_registry, installation_root
+from arbol_installation.paths import (
+    browser_launcher,
+    build_payload_directory,
+    build_registry,
+    installation_root,
+    launcher_directory,
+)
 
 from .browser_rollback import browser_route, recover_browser_rollback, restore_browser, signed_launcher
 from .candidates import DIRECTORY, candidate_lease
@@ -82,7 +88,7 @@ def tool_changes(home: Path, record: Record, from_build: str,
     entries = {component.replace("/", "-"): record["entry"]}
     previous = build_payload_directory(registry, component, from_build)
     for name, entry in entries.items():
-        route = home / "Applications/Arbol/bin" / name
+        route = launcher_directory(home) / name
         before = driver_route_bytes(route)
         marker = f"# stable-payload {previous}".encode()
         if before is None or executable_entry(str(payload), entry) is None:
@@ -95,7 +101,7 @@ def tool_changes(home: Path, record: Record, from_build: str,
         yield route, before, after
     if component == "arbol":
         name = LEGACY_EXCHANGE_ROUTE
-        route = home / "Applications/Arbol/bin" / name
+        route = launcher_directory(home) / name
         exchange_before = driver_route_bytes(route)
         old_record = load_json(str(previous / "build.json"))
         if (old_record["component"] != "arbol" or old_record["build"] != from_build
@@ -195,7 +201,7 @@ def restart_backend(home: Path, failed_build: str, restored_build: str) -> None:
         time.sleep(0.1)
     if matches(identity):
         raise ValueError("The previous backend process is still shutting down. Retry rollback.")
-    tool = home / "Applications/Arbol/bin/arbol"
+    tool = launcher_directory(home) / "arbol"
     result = subprocess.check_output([tool, "backend", "acquire"], timeout=20)
     if json.loads(result).get("build") != restored_build:
         raise ValueError("The restored backend did not confirm its Build number.")
@@ -219,7 +225,7 @@ def rollback(component: str, build: str, reason: str, *, to: str | None = None,
                 recover_browser_rollback(home, build, known["restoredBuild"])
             current = installed_number(home, component)
             if current is None and component.endswith("-driver"):
-                route = home / "Applications/Arbol/bin" / component
+                route = launcher_directory(home) / component
                 if driver_gate_identity(route) is not None:
                     raise ValueError("A registered Driver rollback requires its guarded state deployment.")
             target = to or (known["restoredBuild"] if known else None)
@@ -259,7 +265,7 @@ def rollback(component: str, build: str, reason: str, *, to: str | None = None,
             if current == build:
                 if component == BROWSER:
                     transaction = browser_route(home, build, target, guards)
-                    launcher = home / "Applications/Arbol Browser/bin/arbol-browser"
+                    launcher = browser_launcher(home)
                     if installed_number(home, component) != build:
                         raise ValueError("The installed Browser release changed during rollback.")
                     previous = browser_support(home) / "rollback-launchers" / target
