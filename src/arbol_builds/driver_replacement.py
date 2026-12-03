@@ -75,7 +75,8 @@ def _promotion(registry: Path, install: Object, packages: dict[str, Payload]) ->
             "platform": {"system": machine.sysname, "release": machine.release, "machine": machine.machine},
             "unitsRequested": False,
             "stateDirectories": {row["component"]: row["stateDirectory"] for row in install["components"]},
-            "builds": [_promotion_build(registry, packages[name]) for name in ("arbol", *COMPONENTS)]}
+            "builds": [_promotion_build(registry, packages[name])
+                       for name in ("arbol", *(row["component"] for row in install["components"]))]}
 
 
 def _promotion_path(shared: Path, install: Object) -> Path:

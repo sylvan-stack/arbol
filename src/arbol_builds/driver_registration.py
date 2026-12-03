@@ -280,7 +280,7 @@ def register_candidates(folders: list[Path], registry: Path, *,
     components = tuple(folder.parent.name for folder in ordered)
     if installed is None:
         if components != REGISTRATION_COMPONENTS:
-            raise ValueError("Register exactly one stable candidate for Arbol and for each of the four Drivers.")
+            raise ValueError("Register exactly one stable candidate for Arbol and for each Driver.")
     elif provider:
         if (components not in (REGISTRATION_COMPONENTS, ("arbol",))
                 or set(installed) != set(REGISTRATION_COMPONENTS)):
@@ -320,7 +320,8 @@ def install_command(arguments: list[str], registry: Path) -> int:
         result = recover_guardians(registry, arguments[1], main_driver=arguments[2], check_only=arguments[3] == "check")
         write_all(1, json_line(result))
         return 0
-    if (len(arguments) == 8 and arguments[0] == "first-deployment" and canonical_uuid(arguments[1])
+    if (len(arguments) == 3 + len(REGISTRATION_COMPONENTS) and arguments[0] == "first-deployment"
+            and canonical_uuid(arguments[1])
             and arguments[2] in ("check", "apply")):
         from .driver_first_deployment import first_deployment
 
@@ -352,14 +353,17 @@ def install_command(arguments: list[str], registry: Path) -> int:
         result = replace_installed(registry, arguments[1], [Path(argument) for argument in arguments[2:]])
         write_all(1, json_line(result))
         return 0
-    if len(arguments) != 7 or arguments[0] != "fresh" or not canonical_uuid(arguments[1]):
-        raise ValueError("Use arbol-builds driver-install fresh <UUID> <five stable candidate folders>, "
+    if (len(arguments) != 2 + len(REGISTRATION_COMPONENTS) or arguments[0] != "fresh"
+            or not canonical_uuid(arguments[1])):
+        raise ValueError("Use arbol-builds driver-install fresh <UUID> <one stable candidate folder of Arbol and "
+                         "of each Driver>, "
                          "driver-install replace <UUID> [newer stable candidate folders ...], "
                          "driver-install recover-guardians <UUID>, driver-install recover-pending-claude <UUID>, or "
                          "driver-install recover-interrupted-main <UUID> <claude|codex> <check|apply>, or "
                          "driver-install recover-custody <UUID> check|apply, or "
                          "driver-install replace-provider <UUID> check|apply <arbol stable candidate folder>, or "
-                         "driver-install first-deployment <UUID> check|apply <five stable candidate folders>.")
+                         "driver-install first-deployment <UUID> check|apply <one stable candidate folder of Arbol and "
+                         "of each Driver>.")
     payloads = register_candidates([Path(argument) for argument in arguments[2:]], registry)
     provider = payloads["arbol"]
     builds = [payloads[component].build for component in COMPONENTS]

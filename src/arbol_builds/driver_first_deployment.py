@@ -6,11 +6,12 @@ installation while the cohort carries custody-loss taints. The installed
 ``arbol`` candidate that implements them, runs this deployment once against
 the canonical registry:
 
-``arbol-builds driver-install first-deployment <UUID> check|apply <five stable candidate folders>``
+``arbol-builds driver-install first-deployment <UUID> check|apply <stable candidate folders>``
 
-It verifies the installed gate, installation record and four selected Builds
-by digest, registers itself with the four Driver candidates that write the
-DRV-6.26 record shapes, closes all four components, terminates the old
+It takes one stable candidate folder of Arbol and one of each Driver. It
+verifies the installed gate, installation record and selected Driver Builds
+by digest, registers itself with the Driver candidates that write the
+DRV-6.26 record shapes, closes every Driver, terminates the old
 processes and archives their custody (DRV-6.27), then publishes the new gate,
 launchers, acceptances and installation record and reopens with new epochs.
 The new launchers are written in ``~/.arbol/bin`` (ARC-5.14), also when the
@@ -86,10 +87,10 @@ def _candidate_folders(folders: list[Path]) -> dict[str, Path]:
         folder = physical(folder)
         component, build = folder.parent.name, folder.name
         if component not in REGISTRATION_COMPONENTS or BUILD_PATTERN.fullmatch(build) is None or component in named:
-            raise Refusal("Name one stable candidate folder for Arbol and for each of the four Drivers.")
+            raise Refusal("Name one stable candidate folder for Arbol and for each Driver.")
         named[component] = folder
     if set(named) != set(REGISTRATION_COMPONENTS):
-        raise Refusal("Name one stable candidate folder for Arbol and for each of the four Drivers.")
+        raise Refusal("Name one stable candidate folder for Arbol and for each Driver.")
     return named
 
 
@@ -184,23 +185,25 @@ def _recorded_launchers(home: Path, installed: Object) -> Path:
 def _plan(registry: Path, home: Path, before: Object,
           packages: dict[str, Payload]) -> tuple[bytes, Object, bytes, dict[str, bytes]]:
     """The new gate, installation record, promotion and launcher bytes for the candidate cohort, with every
-    launcher in ~/.arbol/bin."""
+    launcher in ~/.arbol/bin. The cohort is the installed rows that this tool's list names: a member that the
+    provider replacement retires (DRV-6.30) gets no row."""
     provider = packages["arbol"]
-    launchers = {row["component"]: str(launcher_directory(home) / row["component"]) for row in before["components"]}
+    rows = [row for row in before["components"] if row["component"] in COMPONENTS]
+    launchers = {row["component"]: str(launcher_directory(home) / row["component"]) for row in rows}
     sources = {row["component"]: driver_launcher_source(str(registry), row["component"], launchers[row["component"]],
                                                          provider, state_directory=Path(row["stateDirectory"]))
-               for row in before["components"]}
+               for row in rows}
     gate_raw = canonical({"version": 1, "kind": "driver-gate", "providerPayloadSha256": provider.digest,
                           "components": [{"component": row["component"], "launcher": launchers[row["component"]],
                                           "launcherSha256": sha256(sources[row["component"]])}
-                                         for row in before["components"]]})
+                                         for row in rows]})
     # Published under the registry's current identity, also when the installed record names its retired path.
     identity = sha256(canonical(Authority(registry, COMPONENTS[0]).identity))
     staged = {**before, "registrySha256": identity, "gateSha256": sha256(gate_raw),
               "components": [{**row, "launcher": launchers[row["component"]], "build": packages[row["component"]].build,
                               "payloadSha256": packages[row["component"]].digest,
                               "launcherSha256": sha256(sources[row["component"]]), "epoch": token()}
-                             for row in before["components"]]}
+                             for row in rows]}
     promotion_raw = canonical(_promotion(registry, staged, packages))
     return gate_raw, {**staged, "promotionSha256": sha256(promotion_raw)}, promotion_raw, sources
 
@@ -410,7 +413,7 @@ def publish_cohort(registry: Path, home: Path, authorities: list[Authority], bef
                    old_gate_raw: bytes, gate_raw: bytes, *,
                    reopened: Callable[[Authority], object] | None = None) -> None:
     """Under every cohort guard and a closed installation record: publish the promotion, acceptances, launchers and
-    gate of ``after``, then reopen its four Drivers with their new epochs.
+    gate of ``after``, then reopen its Drivers with their new epochs.
 
     Each write compares exact bytes first, so an interrupted publication is repeated here. The first deployment
     (DRV-6.28) and the provider replacement (DRV-6.30) share it. ``reopened`` runs for each Driver right after its
