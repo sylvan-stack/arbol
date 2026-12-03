@@ -431,11 +431,14 @@ def driver_launcher_source(registry: str, component: str, route: str, provider: 
 
 
 def _keep_driver_gate(bin_folder: str, registry: str, component: str) -> bool:
-    """Ordinary build/install refresh is never a Driver gate downgrade path."""
-    from .driver_admission import COMPONENTS, Refusal, physical
+    """Ordinary build/install refresh is never a Driver gate downgrade path.
+
+    The tool installer enters the installed cohort (DRV-6.30), so that the launcher of a Driver which the
+    installation record names and this tool's list does not is verified and kept like the others."""
+    from .driver_admission import Refusal, cohort_members, physical
     from .driver_payload import verify_gate
 
-    if component not in COMPONENTS:
+    if component not in cohort_members():
         return False
     path = Path(bin_folder) / component
     marked = False
@@ -506,9 +509,9 @@ def driver_gate_identity(path: Path) -> tuple[str, str] | None:
     A marked but damaged gate refuses. Unmarked legacy/non-Driver files retain
     the installer's existing classification behavior.
     """
-    from .driver_admission import COMPONENTS, Refusal, physical
+    from .driver_admission import Refusal, cohort_members, physical
 
-    if path.name not in COMPONENTS:
+    if path.name not in cohort_members():
         return None
     try:
         info = path.lstat()

@@ -333,7 +333,8 @@ def validate_retired(kind: str, value: Object) -> Object:
     return current
 
 
-# Set only while `driver-install replace-provider` runs (DRV-6.30): the Driver names of the installed record, which
+# Set while `driver-install replace-provider` runs and while `scripts/install_builds.py` preserves the installed
+# gates (DRV-6.30): the Driver names of the installed record, which
 # may hold a member that this tool's list no longer names. No retired name is written here; the record supplies it.
 DRIVER_NAME = re.compile(r"arbol-[a-z][a-z0-9]{0,31}-driver\Z", re.ASCII)
 _INSTALLED_COHORT: ContextVar[tuple[str, ...]] = ContextVar("installed_cohort", default=COMPONENTS)
@@ -355,10 +356,19 @@ def member_names(rows: object) -> tuple[str, ...]:
     return tuple(names)
 
 
+def recorded_members(registry: Path) -> tuple[str, ...]:
+    """The Driver names of a registry's installation record, or this tool's list when the registry has none."""
+    path = registry / ".driver-qualification" / "fresh-install.json"
+    if not os.path.lexists(path):
+        return COMPONENTS
+    return member_names(read(path).get("components"))
+
+
 @contextmanager
 def installed_cohort(names: tuple[str, ...]) -> Iterator[None]:
-    """Read the installed cohort with the Drivers its record names, for the duration of the provider replacement
-    only. Every reader keeps this tool's list beside it."""
+    """Read the installed cohort with the Drivers its record names. Entered by the provider replacement, and by
+    the tool installer while it verifies and preserves the installed gates. Every reader keeps this tool's list
+    beside it."""
     if names != member_names([{"component": name} for name in names]):
         refuse()
     token = _INSTALLED_COHORT.set(names)

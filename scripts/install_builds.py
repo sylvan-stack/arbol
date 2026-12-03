@@ -40,6 +40,7 @@ from build_support import ROOT, archive, pin, target  # noqa: E402
 sys.path.insert(0, str(ROOT / "src"))
 from arbol_builds.cli import options  # noqa: E402
 from arbol_builds.config import locations  # noqa: E402
+from arbol_builds.driver_admission import COMPONENTS, installed_cohort, recorded_members  # noqa: E402
 from arbol_builds.launcher import ROOT_COMPONENTS, TRUNKS, json_line, write_all  # noqa: E402
 from arbol_builds.service import (  # noqa: E402
     LAUNCHER_MARK,
@@ -52,6 +53,7 @@ from arbol_builds.service import (  # noqa: E402
 )
 from arbol_installation.paths import (  # noqa: E402
     BUILDS_TOOL,
+    build_registry,
     builds_tool_for,
     launcher_directory,
     prepare_installation,
@@ -314,6 +316,14 @@ def install(args: list[str]) -> dict[str, object]:
     if words:
         raise ValueError(USAGE)
     folder = Path(os.path.abspath(values.get("--bin-dir", locations().bin)))
+    # The installed cohort may hold a Driver that this tool's list no longer names, until the provider replacement
+    # retires it (DRV-6.30). Its gates are verified and kept with the names its installation record carries.
+    members = recorded_members(build_registry()) if folder == launcher_directory() else COMPONENTS
+    with installed_cohort(members):
+        return _install(folder)
+
+
+def _install(folder: Path) -> dict[str, object]:
     library = tool_library(folder)
     interpreter = runtime_folder(library) / "python/bin/python3.14"
     try:
