@@ -78,7 +78,6 @@ from .driver_payload import (
     verify_gate,
 )
 from .driver_process import (
-    MIMO_CANDIDATE_HELPERS,
     AdministrativeOutput,
     Guardian,
     identity_record,
@@ -190,7 +189,7 @@ def launch_fresh(registry: Path, gate: Gate, component: str, route: str, directo
     fresh = fresh_install(registry)
     if (fresh is None or fresh["phase"] != "complete" or fresh["gateSha256"] != gate.digest
             or fresh["registrySha256"] != sha256(canonical(authority.identity))):
-        raise Refusal("The four Driver launchers have not finished installation.")
+        raise Refusal("The Driver launchers have not finished installation.")
     row = next(item for item in fresh["components"] if item["component"] == component)
     gate_row = next(item for item in gate.document["components"] if item["component"] == component)
     short_name = component.removeprefix("arbol-").removesuffix("-driver")
@@ -226,10 +225,7 @@ def launch_candidate(provider: Payload, arguments: list[str]) -> int:
         raise Refusal("Invalid fixed candidate dispatch.")
     registry = physical(arguments[1])
     component, build, selector, tail = arguments[2], arguments[3], arguments[4], arguments[6:]
-    if (selector not in ("driver", "build-unit", "build-native", *MIMO_CANDIDATE_HELPERS)
-            or (selector != "driver" and tail)
-            or ((selector == "build-native" or selector in MIMO_CANDIDATE_HELPERS)
-                and component != "arbol-mimo-driver")):
+    if selector not in ("driver", "build-unit") or (selector != "driver" and tail):
         raise Refusal("Invalid fixed candidate selector.")
     authority = Authority(registry, component)
     qualification = authority.read("qualification")
@@ -247,9 +243,7 @@ def launch_candidate(provider: Payload, arguments: list[str]) -> int:
         except BaseException:
             guardian.abort()
             raise
-        mode = (selector if selector in MIMO_CANDIDATE_HELPERS else
-                {"build-unit": "unit", "build-native": "native"}.get(selector))
-        return supervise(guardian, tail, gate_kind=mode)
+        return supervise(guardian, tail, gate_kind="unit" if selector == "build-unit" else None)
 
 
 def guarded_publication[T](registry: Path, payloads: list[Payload], authorities: list[Authority],
@@ -556,7 +550,7 @@ def _install_fresh(arguments: list[str], provider: Payload) -> Object:
     from .driver_initial_install import install_fresh
 
     if len(arguments) != 7 or not canonical_uuid(arguments[2]):
-        raise Refusal("Fresh Driver installation requires one UUID and four exact Build numbers.")
+        raise Refusal("Fresh Driver installation requires one UUID and one exact Build number for each Driver.")
     registry = physical(arguments[1])
     session = arguments[2]
     pairs = dict(zip(COMPONENTS, arguments[3:], strict=True))
@@ -782,7 +776,7 @@ def _receipt(request: Request, authority: Authority, control: Object, gate: Gate
 def drain(request: Request) -> Object:
     sent: set[tuple[int, str]] = set()
     with _component(request) as (authority, payload, gate):
-        # A closed all-four deployment first terminates the old processes and
+        # A closed all-Driver deployment first terminates the old processes and
         # archives their custody (DRV-6.27); this bounds its own waits.
         _recover_termination(request)
         # This bounds all explicit mutex/poll waits of the component drain.
@@ -1230,7 +1224,7 @@ def deploy(request: Request) -> Object:
                             raise Refusal("Launcher changed after staging.")
                         publish_driver_route(target, previous, desired)
                 if _request_gate(request).digest != record["gateSha256"]:
-                    raise Refusal("Installed all-four gate differs from the staged tuple.")
+                    raise Refusal("Installed all-Driver gate differs from the staged tuple.")
                 for authority, payload in zip(authorities, payloads, strict=True):
                     verify_acceptance(authority, payload, candidate=_execution_scope(request))
                 record = {**record, "phase": "closed-installed"}
@@ -1282,7 +1276,7 @@ def _termination_pending(authority: Authority, control: Object, *,
     """Preserve a verified closed checkpoint until drain terminates and archives.
 
     The caller holds this component mutex; rollout mutation/recovery requires
-    all four. This only defers custody interpretation; it never grants
+    every Driver's. This only defers custody interpretation; it never grants
     exclusive admission. Drain retains the termination and archival.
     """
     record = _rollout_record(authority.shared / "deployment.json")
@@ -1313,10 +1307,10 @@ def _termination_providers(registry: Path, folder: Path, provider: Payload) -> l
 
 
 def _recover_termination(request: Request) -> None:
-    """Drain-only: terminate the old processes and archive all four custody trees.
+    """Drain-only: terminate the old processes and archive every Driver's custody tree.
 
-    Under the deployment mutex, all four control mutexes and all four
-    exclusive admission leases (DRV-6.27). A held lease refuses and keeps the
+    Under the deployment mutex, every Driver's control mutex and every
+    Driver's exclusive admission lease (DRV-6.27). A held lease refuses and keeps the
     same checkpoint for a later call. Driver metadata/vendor recovery and
     continuity checks remain independent.
     """
@@ -1508,7 +1502,7 @@ def _closed_attempt(authority: Authority, request: Request, payload: Payload, ga
     deployment = _rollout_record(authority.shared / "deployment.json")
     if deployment is not None and deployment["phase"] != "complete" and (
             deployment["session"] != request.session or deployment["phase"] not in ("terminated", "maintaining")):
-        raise Refusal("All-four deployment has not terminated its old processes.")
+        raise Refusal("All-Driver deployment has not terminated its old processes.")
     raw = read_bytes(authority.folder / "maintenance.json")
     receipt = decode(raw)
     validate("maintenance", receipt)
@@ -2033,7 +2027,7 @@ def _reopen_record(folder: Path, record: Object) -> Object | None:
     if (value["kind"] != "driver-deployment-reopen" or value["phase"] not in ("prepared", "complete")
             or any(value[key] != record[key] for key in ("session", "checkpoint", "registrySha256", "gateSha256", "callersSha256"))
             or not isinstance(value["components"], list) or len(value["components"]) != len(COMPONENTS)):
-        raise Refusal("All-four reopen journal identity changed.")
+        raise Refusal("All-Driver reopen journal identity changed.")
     for expected, row in zip(record["components"], value["components"], strict=True):
         if (not isinstance(row, dict) or set(row) != {
                 "component", "epoch", "nextEpoch", "attempt", "resultSha256", "contextSha256", "requestSha256", "finishSha256"}
@@ -2041,7 +2035,7 @@ def _reopen_record(folder: Path, record: Object) -> Object | None:
                 or not valid_token(row["nextEpoch"]) or row["nextEpoch"] == row["epoch"]
                 or not valid_token(row["attempt"])
                 or any(not valid_hash(row[key]) for key in ("resultSha256", "contextSha256", "requestSha256", "finishSha256"))):
-            raise Refusal("All-four reopen component tuple changed.")
+            raise Refusal("All-Driver reopen component tuple changed.")
     return value
 
 
@@ -2065,7 +2059,7 @@ def _verified_complete(registry: Path, authorities: list[Authority], payloads: l
     folder = _rollout_folder(registry, record["session"], record["checkpoint"])
     reopening = _reopen_record(folder, record)
     if record["phase"] != "complete" or reopening is None or reopening["phase"] != "complete":
-        raise Refusal("All-four normal completion has no exact durable journal.")
+        raise Refusal("All-Driver normal completion has no exact durable journal.")
     for authority in authorities:
         verify_custody_archive(authority, _custody_binding(record), allow_normal=True)
     _verify_rollout(registry, authorities, record, reopening=reopening, allow_normal_activity=True,
@@ -2077,7 +2071,7 @@ def _verified_complete(registry: Path, authorities: list[Authority], payloads: l
         prepared = _finish_inputs(request, authority, payload, gate, -1)
         journal = _finish_record(prepared)
         if journal is None or _reopen_row(prepared, journal) != row:
-            raise Refusal("Completed result no longer matches the all-four reopen journal.")
+            raise Refusal("Completed result no longer matches the all-Driver reopen journal.")
         _normal_finish_retry(prepared, authority.read("control"), journal)
         _pending_scope(prepared.context, marker_absent=True)
     return {"phase": "normal", "deployment": "complete", "callersMayEnable": True}
@@ -2089,14 +2083,14 @@ def _complete_deployment(request: Request) -> Object | None:
     if observed is None or observed["phase"] == "complete":
         return None
     if observed["session"] != request.session or observed["phase"] not in ("terminated", "maintaining"):
-        raise Refusal("The exact verified deployment must own all-four completion.")
+        raise Refusal("The exact verified deployment must own all-Driver completion.")
     pending_status = {"phase": "exclusive", "deployment": "awaiting-components", "callersMayEnable": False}
     with deployment_mutex(request.registry):
         authorities = [Authority(request.registry, name) for name in COMPONENTS]
         payloads = _qualified_candidates(authorities, candidate=request.candidate, stage=request.stage)
         gate = _request_gate(request)
         if not Path(__file__).resolve().is_relative_to(gate.provider.root):
-            raise Refusal("All-four completion requires the exact immutable provider.")
+            raise Refusal("All-Driver completion requires the exact immutable provider.")
         with _request_pins(request, [gate.provider, *payloads]), ExitStack() as stack:
             for authority in authorities:
                 stack.enter_context(authority.mutex())
@@ -2147,9 +2141,9 @@ def _complete_deployment(request: Request) -> Object | None:
                     raise Refusal("A completed reopen journal cannot authorize rolled-back control.")
                 custody = reconcile(authority, control=control, candidate=gate.candidate)
                 if not custody.resolved or _tainted(authority):
-                    raise Refusal("All-four completion still has unresolved custody.")
+                    raise Refusal("All-Driver completion still has unresolved custody.")
                 if _archive_observation(prepared) != prepared.operation["backupSha256"]:
-                    raise Refusal("All-four completion before-manifest changed.")
+                    raise Refusal("All-Driver completion before-manifest changed.")
                 _raw, present = _finish_marker(prepared, journal)
                 if present:
                     raise Refusal("Every component must durably retire its own completed marker first.")

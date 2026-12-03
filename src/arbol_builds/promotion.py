@@ -75,7 +75,6 @@ LEGACY_UNITS = {
         "test_top_runtime.TransportTests",
     ),
     "arbol-codex-driver": ("test_top_process_groups.ForcedProcessGroupTests.test_immediate_kill_refuses_reused_or_wrong_group_leaders",),
-    "arbol-mimo-driver": ("test_common_wire.CommonWire.test_all_published_common_history_vectors_keep_cross_driver_digests",),
     "arbol-pi-driver": ("test_top_recovery.OrphanRecovery.test_new_mapping_survives_old_run_retirement",),
     "arbol-trunk/steady": ("test_top_qualification.WriterAdmission", "test_top_qualification.PhaseReplay"),
     "arbol-trunk/trivial": ("test_top_events.Events.test_a_full_file_keeps_only_closures_of_written_starts_usage_finished_and_the_end",),
@@ -385,9 +384,6 @@ def tool_launcher(home: Path, payload: Path, name: str, entry: str, record: Reco
         code.append(f"os.environ['PATH'] = os.pathsep.join([{path}, '/opt/homebrew/bin'])")
     elif name == "arbol-pi-driver":
         code.append(f"os.environ['PATH'] = os.pathsep.join([{path}, {str(home / '.nvm/versions/node/v24.22.1/bin')!r}])")
-    elif name == "arbol-mimo-driver":
-        dirs = ["/usr/bin", str(home / ".mimocode/bin"), str(home / ".local/bin")]
-        code.append(f"os.environ['PATH'] = os.pathsep.join([*{dirs!r}, {path}])")
     executable = str(payload / entry)
     code.extend([
         "arguments = sys.argv[1:]",

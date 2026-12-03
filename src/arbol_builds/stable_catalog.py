@@ -39,7 +39,6 @@ DESCRIPTIONS = {
     "arbol-classifier": "Arbol classifier",
     "arbol-claude-driver": "Claude Driver",
     "arbol-codex-driver": "Codex Driver",
-    "arbol-mimo-driver": "MiMo Driver",
     "arbol-pi-driver": "Pi Driver",
     "arbol-trunk/steady": "Steady Trunk",
     "arbol-trunk/trivial": "Trivial Trunk",

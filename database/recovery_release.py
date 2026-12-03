@@ -29,7 +29,7 @@ COMMIT = re.compile(r"[0-9a-f]{40}")
 DIGEST = re.compile(r"[0-9a-f]{64}")
 LABEL = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9_.-]*")
 MUTABLE_BUILD_FILES = {"build.log", "last-start", ".use.lock"}
-SEALED_LAYOUT_2 = {"arbol", "arbol-claude-driver", "arbol-codex-driver", "arbol-mimo-driver"}
+SEALED_LAYOUT_2 = {"arbol", "arbol-claude-driver", "arbol-codex-driver"}
 
 
 class RecoveryError(ValueError):
@@ -306,12 +306,12 @@ def sealed_payload_evidence(payload: Path, component: str, build: str, commit: s
     return {"descriptorSha256": str(verified.digest), "manifestSha256": str(descriptor["payloadManifestSha256"])}
 
 
-def retain_pinned_input(source: Path, destination: Path, expected: str, *, executable: bool = False) -> None:
+def retain_pinned_input(source: Path, destination: Path, expected: str) -> None:
     if (not DIGEST.fullmatch(expected) or source.is_symlink() or not source.is_file()
-            or (executable and not os.access(source, os.X_OK)) or digest(source) != expected):
+            or digest(source) != expected):
         raise RecoveryError(f"The exact recovery input is unavailable: {destination.name}.")
     shutil.copyfile(source, destination)
-    destination.chmod(0o700 if executable else 0o600)
+    destination.chmod(0o600)
     if digest(destination) != expected:
         raise RecoveryError(f"A pinned input changed while copying: {destination.name}.")
 
@@ -636,16 +636,8 @@ def capture_build(
         save_sources(renderer_checkout, renderer_commit, output / "renderer-source.tar")
         save_sources(design_checkout, evidence["renderer"]["designCommit"], output / "design-source.tar")
         evidence["nativeToolchain"] = "Preserved signed executable; exact compiler version not emitted by this packager."
-    elif component in {"arbol-pi-driver", "arbol-mimo-driver"} and (payload / "package-metadata.json").is_file():
+    elif component == "arbol-pi-driver" and (payload / "package-metadata.json").is_file():
         evidence.update(driver_metadata_evidence(payload, record, checkout, commit, prefix, git_tree=git_tree))
-        if component == "arbol-mimo-driver" and layout >= 2:
-            native_source = source_file(checkout, commit, prefix, "src/arbol_mimo_driver/native_version.py").decode()
-            native_pin = re.search(r'^NATIVE_SHA256 = "([0-9a-f]{64})"$', native_source, re.MULTILINE)
-            if native_pin is None or not isinstance(item.get("nativeCandidate"), str):
-                raise RecoveryError("The exact Mimo native qualification candidate is required.")
-            name = "mimo-native-candidate"
-            retain_pinned_input(Path(item["nativeCandidate"]), output / name, native_pin[1], executable=True)
-            evidence["nativeCandidate"] = {"path": name, "sha256": native_pin[1]}
     elif component == "arbol-browser":
         browser = browser_package_evidence(folder, record, checkout, commit, prefix, output)
         evidence["browser"] = browser
