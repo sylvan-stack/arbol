@@ -148,7 +148,7 @@ export function allowanceWindowType(window: SubscriptionWindow): AllowanceWindow
   if (window.windowMinutes === 300) return '5h';
   if (window.windowMinutes === 10_080) return 'week';
   if (window.windowMinutes !== undefined && window.windowMinutes >= 28 * 1440 && window.windowMinutes <= 32 * 1440
-    || window.label.startsWith('Monthly,') || window.label === 'Token Plan') return 'month';
+    || window.label.startsWith('Monthly,')) return 'month';
   return 'other';
 }
 
@@ -165,7 +165,7 @@ export function sortAllowanceWindows(windows: readonly SubscriptionWindow[]): Su
 /** Preserve familiar headings for Driver defaults, and show edited account names. */
 export function subscriptionName(driver: string, account: SubscriptionRecord): string {
   const defaults: Record<string, string> = {
-    anthropic: 'Anthropic', chatgpt: 'ChatGPT', xiaomi: 'Xiaomi MiMo',
+    anthropic: 'Anthropic', chatgpt: 'ChatGPT',
     zai: 'z.ai Coding Plan', 'kimi-coding': 'Kimi Code', deepseek: 'DeepSeek',
   };
   return account.label === defaults[account.family] || !account.label.trim()
@@ -177,7 +177,6 @@ export type OpenSubscriptionUsage = (driver: string, subscription: string) => vo
 export function canRefreshSubscriptionUsage(driver: string, account: SubscriptionRecord): boolean {
   return account.state === 'signed_in' && (
     (driver === 'codex' && account.family === 'chatgpt')
-    || (driver === 'mimo' && account.family === 'xiaomi')
     || (driver === 'pi' && ['kimi-coding', 'zai', 'deepseek'].includes(account.family))
   );
 }
@@ -237,7 +236,7 @@ export function subscriptionKey(driver: string, subscription: string): string {
 export const subscriptionProviderSlots = [
   ['claude', 'anthropic'], ['codex', 'chatgpt'],
   ['pi', 'chatgpt'], ['pi', 'minimax'], ['pi', 'kimi-coding'], ['pi', 'deepseek'],
-  ['pi', 'zai'], ['mimo', 'xiaomi'],
+  ['pi', 'zai'],
 ] as const;
 
 export const subscriptionProviderOrder = new Map(
@@ -252,7 +251,6 @@ const vendors = new Map([
   ['kimi-coding', 'Kimi Code'],
   ['zai', 'z.ai'],
   ['deepseek', 'DeepSeek'],
-  ['xiaomi', 'MiMo'],
   ['minimax', 'MiniMax'],
 ]);
 

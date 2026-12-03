@@ -237,7 +237,7 @@ function activeAllowance(windows: SubscriptionWindow[], now: number, pricedWindo
   const priced = active.find(({ window }) => window.label === pricedWindow);
   if (priced?.type === 'week') return priced;
   return active.find(({ type }) => type === 'week') ?? priced
-    ?? active.find(({ window }) => window.label === 'Monthly, Kimi Code' || window.label === 'Token Plan')
+    ?? active.find(({ window }) => window.label === 'Monthly, Kimi Code')
     ?? active.find(({ type }) => type === 'month') ?? active[0];
 }
 

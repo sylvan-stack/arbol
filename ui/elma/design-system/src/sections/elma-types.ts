@@ -14,7 +14,6 @@ const importTools = new Map([
   ['codex', 'Codex'],
   ['kimi-code', 'Kimi Code'],
   ['pi', 'Pi'],
-  ['mimo', 'Mimo'],
 ]);
 
 export function importToolLabel(tool: string): string {
