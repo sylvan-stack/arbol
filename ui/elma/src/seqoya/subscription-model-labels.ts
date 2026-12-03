@@ -15,7 +15,6 @@ const modelLabelsByDriverAndFamily = new Map<string, SubscriptionModelLabels>([
   [subscriptionKey('pi', 'zai'), [{ performance: 'Low', cost: 'Moderate' }]],
   [subscriptionKey('pi', 'deepseek'), [{ performance: 'Medium', cost: 'Cheap' }]],
   [subscriptionKey('pi', 'minimax'), [{ performance: 'High' }]],
-  [subscriptionKey('mimo', 'xiaomi'), [{ performance: 'Low', cost: 'Cheap' }]],
 ]);
 
 export function withModelLabels(listing: SubscriptionListing): SubscriptionListing {

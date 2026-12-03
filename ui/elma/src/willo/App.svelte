@@ -35,7 +35,7 @@
   ]);
   const harnessLabels = new Map([
     ['claude-code', 'Claude Code'], ['codex', 'Codex'], ['kimi-code', 'Kimi Code'],
-    ['pi', 'Pi'], ['mimo', 'MiMo'],
+    ['pi', 'Pi'],
   ]);
 
   function emptyPage(): Page {

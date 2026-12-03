@@ -2,7 +2,6 @@ import {
   formatSubscriptionCardTime, formatSubscriptionTime, subscriptionKey, type AllowanceView, type SubscriptionListing,
   type EstimatedTokenCost, type SubscriptionMetrics, type SubscriptionPrice, type SubscriptionRecord, type SubscriptionWindow,
 } from '../../design-system/src/sections/seqoya-subscriptions';
-import type { VigorRollup } from '../../design-system/src/sections/seqoya-vigor';
 import { formatVigorNumber, formatVigorTokens } from '../../design-system/src/sections/seqoya-vigor-format';
 import type { VigorEstimatedTokenCost } from '../../design-system/src/sections/seqoya-vigor-priority';
 import { deepSeekBalance } from './vigor-estimates';
@@ -96,12 +95,6 @@ export interface UsageEvidence {
     weekly?: QuotaReading;
   };
   piChatGPTCalibration?: UsageEvidence['piChatGPT'];
-  mimo?: ManualReading & {
-    resetsAt: string;
-    plan?: 'lite' | 'standard' | 'pro' | 'max';
-    totalCredits: string;
-    remainingCredits: string;
-  };
   codex?: {
     reference?: 'plan';
     subscription: string;
@@ -119,8 +112,6 @@ export interface UsageEvidence {
 }
 
 type Quota = NonNullable<AllowanceView['quota']>;
-type Credits = NonNullable<Quota['credits']>;
-type Result = VigorRollup['subscriptions'][number]['result'];
 type DriverReport = NonNullable<SubscriptionRecord['lastUsage']>;
 type DriverWindow = DriverReport['windows'][number];
 interface ApiBalanceReading {
@@ -166,18 +157,6 @@ const zaiMonthlyPlans = [
   { label: 'z.ai GLM Coding Max', weeklyCredits: 140_000, usd: 168 },
 ];
 const integer = new Intl.NumberFormat();
-// Xiaomi Token Plan rate for mimo-v2.6-pro. Checked 12 November 2026.
-// https://mimo.mi.com/docs/en-US/quick-start/faq/token-plan/Usage%26Quota
-const mimoCreditsPerOutputToken = 600;
-const planNames = { lite: 'Lite', standard: 'Standard', pro: 'Pro', max: 'Max' };
-// Published individual USD monthly list prices and matching credit grants, checked 21 November 2026.
-// https://mimo.mi.com/docs/tokenplan/subscription
-const mimoMonthlyPlans = new Map([
-  ['lite', { credits: '4100000000', usd: 6 }],
-  ['standard', { credits: '11000000000', usd: 16 }],
-  ['pro', { credits: '38000000000', usd: 50 }],
-  ['max', { credits: '82000000000', usd: 100 }],
-]);
 
 function sameCreation(expected: string | undefined, current: string | undefined): boolean {
   const created = Date.parse(expected ?? '');
@@ -195,7 +174,6 @@ export function mergeUsageEvidence(stored?: UsageEvidence, browser?: UsageEviden
     claudeDashboard: newerReading(stored?.claudeDashboard, browser.claudeDashboard),
     piChatGPT: newerReading(stored?.piChatGPT, browser.piChatGPT),
     piChatGPTCalibration: stored?.piChatGPT,
-    mimo: newerReading(stored?.mimo, browser.mimo),
   } : stored;
 }
 
@@ -231,62 +209,6 @@ function preferDashboard(
   const dashboardCurrent = Date.parse(dashboardReset) > now;
   if (dashboardCurrent !== driverCurrent) return dashboardCurrent;
   return Date.parse(observedAt) > driverTime;
-}
-
-function validCredits(value?: Credits): value is Credits {
-  return !!value && typeof value.total === 'string' && typeof value.remaining === 'string' && /^[0-9]{1,21}$/.test(value.total) && /^[0-9]{1,21}$/.test(value.remaining)
-    && BigInt(value.total) > 0n && BigInt(value.remaining) <= BigInt(value.total);
-}
-
-function mimoQuota(account: SubscriptionRecord, saved: Result | undefined, reading: UsageEvidence['mimo'], now: number): AllowanceView {
-  const report = account.lastUsage;
-  const directWindow = report?.windows.find((window) => window.resource === 'credits' && window.usedPercent != null);
-  const radarWindow = saved?.windows.find((window) => window.label === 'Token Plan' && !window.predicted && window.usedPercent != null);
-  const manual = matches(reading, account, now) ? reading : undefined;
-  let quota: Quota | undefined;
-  if (report && directWindow?.usedPercent != null) {
-    const credits = validCredits(report.extra?.planCredits) ? report.extra.planCredits : undefined;
-    const left = credits ? 100 * Number(credits.remaining) / Number(credits.total) : 100 - directWindow.usedPercent;
-    quota = {
-      source: 'Xiaomi Token Plan', plan: report.plan, observedAt: report.fetchedAt, credits,
-      windows: [windowReading(directWindow.label, directWindow.resetsAt, now, left, directWindow.windowMinutes)],
-    };
-  }
-  if (manual && preferDashboard(manual.resetsAt, manual.observedAt, report, directWindow, now)) {
-    const matchedDuration = radarWindow?.resetsAt && Date.parse(radarWindow.resetsAt) === Date.parse(manual.resetsAt)
-      ? radarWindow.windowMinutes : undefined;
-    const duration = matchedDuration ?? (manual.browser && manual.plan === 'pro' ? 43_200 : undefined);
-    const credits = { total: manual.totalCredits, remaining: manual.remainingCredits };
-    if (validCredits(credits)) {
-      quota = {
-        source: manual.browser ? browserSource : 'Saved Xiaomi Token Plan reading', plan: manual.plan && planNames[manual.plan],
-        observedAt: manual.observedAt, credits,
-        windows: [windowReading('Token Plan', manual.resetsAt, now, 100 * Number(credits.remaining) / Number(credits.total), duration)],
-      };
-    }
-  }
-  if (radarWindow?.usedPercent != null && (!quota || quota.windows[0].elapsed && radarWindow.resetsAt
-    && Date.parse(radarWindow.resetsAt) > now)) {
-    quota = {
-      source: 'Saved Vigor quota reading',
-      windows: [windowReading(radarWindow.label, radarWindow.resetsAt ?? undefined, now, 100 - radarWindow.usedPercent, radarWindow.windowMinutes ?? undefined)],
-      note: saved?.stale ? 'The saved Vigor report is stale.' : undefined,
-    };
-  }
-  if (!quota) return { issues: ['No MiMo quota reading. Refresh Subscriptions or open MiMo.'] };
-  if (!quota.credits) return { quota, issues: ['Absolute MiMo capacity unavailable. The saved window has a usage percentage and needs a total credit count.'] };
-  const { total, remaining } = quota.credits;
-  const divisor = integer.format(mimoCreditsPerOutputToken);
-  return {
-    quota,
-    capacity: {
-      model: 'MiMo v2.6 Pro', source: 'Xiaomi’s published Token Plan output rate.',
-      calculation: `${integer.format(BigInt(total))} total credits and ${integer.format(BigInt(remaining))} credits at reading ÷ ${divisor} credits per output token.`,
-      total: Number(total) / mimoCreditsPerOutputToken,
-      remaining: quota.windows[0].resetsAt && !quota.windows[0].elapsed
-        ? Number(remaining) / mimoCreditsPerOutputToken : undefined,
-    },
-  };
 }
 
 function chatGPTQuota(account: SubscriptionRecord, reading: UsageEvidence['piChatGPT'], now: number): AllowanceView {
@@ -385,10 +307,9 @@ function continuousCodex(account: SubscriptionRecord, evidence: UsageEvidence | 
 }
 
 function allowance(
-  driver: string, account: SubscriptionRecord, saved: Result | undefined, evidence: UsageEvidence | undefined, now: number,
+  driver: string, account: SubscriptionRecord, evidence: UsageEvidence | undefined, now: number,
 ): AllowanceView | undefined {
   if (account.state !== 'signed_in') return undefined;
-  if (driver === 'mimo' && account.family === 'xiaomi') return mimoQuota(account, saved, evidence?.mimo, now);
   if (driver === 'pi' && account.family === 'chatgpt') {
     return chatGPTQuota(account, evidence?.piChatGPT, now);
   }
@@ -441,13 +362,6 @@ function codexMonthlyPrice(report: DriverReport | undefined, browser: BrowserRep
   if (report?.plan === 'plus' && !browserPlan) return codexPlusPrice;
   if (report?.plan === 'pro' && browserPlan === 'pro-200') return codexPro200Price;
   return undefined;
-}
-
-function mimoMonthlyPrice(quota: Quota | undefined, minutes: number | undefined) {
-  const plan = mimoMonthlyPlans.get(quota?.plan?.trim().toLowerCase() ?? '');
-  if (!plan || quota?.credits?.total !== plan.credits
-    || minutes === undefined || minutes < 28 * 1440 || minutes > 32 * 1440) return undefined;
-  return { label: `Xiaomi Token Plan ${quota?.plan}`, usd: plan.usd };
 }
 
 function currentPayment(account: SubscriptionRecord, billing: MembershipPayment | undefined, now: number) {
@@ -795,7 +709,6 @@ function subscriptionMetrics(
   }
   const kimi = driver === 'pi' && account.family === 'kimi-coding';
   const zai = driver === 'pi' && account.family === 'zai';
-  const mimo = driver === 'mimo' && account.family === 'xiaomi';
   const passedBoundaries = new Set<number>();
   const capacities = new Map<SubscriptionWindow, Capacity>();
   const historyKey = history && allowanceHistoryKey(driver, account);
@@ -817,9 +730,7 @@ function subscriptionMetrics(
     const used = window.usedPercent;
     // The monthly membership credits expire at the reported refresh boundary.
     // https://www.kimi.com/en/help/membership/membership-update-rules
-    const terminal = window.resource === 'credits' && (
-      kimi && window.label.startsWith('Monthly,') || mimo && window.label === 'Token Plan'
-    );
+    const terminal = window.resource === 'credits' && kimi && window.label.startsWith('Monthly,');
     const pendingStart = rolloverFor(driver, account.family, window.windowMinutes) === 'startsOnUse'
       && used === 0 && !window.resetsAt;
     const observedCap = zai && browserReport
@@ -853,11 +764,10 @@ function subscriptionMetrics(
   if (quota) {
     for (const window of quota.windows) {
       const left = window.remainingPercent;
-      const capacity = mimo ? view?.capacity : windowCapacity(driver, account, window.label, evidence, now);
+      const capacity = windowCapacity(driver, account, window.label, evidence, now);
       const row = project({
         label: window.label, resetsAt: window.resetsAt, windowMinutes: window.windowMinutes,
         approximateReset: window.approximateReset,
-        expiresAt: mimo ? window.resetsAt : undefined, terminal: mimo,
         source: quota.source, observedAt: quota.observedAt,
         usedPercent: left === undefined ? undefined : 100 - left, remainingPercent: left,
       }, capacity);
@@ -869,25 +779,24 @@ function subscriptionMetrics(
 
   windows.sort((left, right) => (endTime(left) - endTime(right)) || 0);
   const pricingWindow = windows.find(window => window.next !== 'awaitingRenewal' && capacities.has(window) && (
-    kimi ? window.label === 'Monthly, Kimi Code'
-      : mimo ? window.label === quota?.windows[0]?.label : window.windowMinutes === weekMinutes
+    kimi ? window.label === 'Monthly, Kimi Code' : window.windowMinutes === weekMinutes
   ));
   const pricingCapacity = pricingWindow && capacities.get(pricingWindow);
   const zaiPlan = zai ? zaiMonthlyPlans.find(plan => zaiOutputTokens(plan.weeklyCredits) === pricingCapacity?.total) : undefined;
   const zaiPayment = zai ? currentPayment(account, evidence?.zaiBilling, now) : undefined;
   const payment = kimi ? currentPayment(account, evidence?.kimiBilling, now)
     : zaiPayment && (!pricingCapacity || zaiPayment.weeklyCredits === zaiPlan?.weeklyCredits) ? zaiPayment : undefined;
-  const listPrice = mimo ? mimoMonthlyPrice(quota, quota?.windows[0]?.windowMinutes) : zai ? zaiPlan : weeklyPrice;
+  const listPrice = zai ? zaiPlan : weeklyPrice;
   const price: SubscriptionPrice | undefined = account.state !== 'signed_in' ? undefined
     : payment ? { label: kimi ? 'Kimi Code membership' : zaiPlan?.label ?? 'z.ai GLM Coding Plan',
         amount: payment.amount, currency: payment.currency, months: payment.months, source: 'payment' }
     : listPrice && { label: listPrice.label, amount: listPrice.usd, currency: 'USD', months: 1, source: 'list' };
   const rate = pricingWindow && pricingCapacity && price && (!piChatGPT || piHasAllowance)
-    ? planTokenCost(price, pricingCapacity, pricingWindow.label, !mimo && !kimi) : undefined;
+    ? planTokenCost(price, pricingCapacity, pricingWindow.label, !kimi) : undefined;
   const tokenCostUnavailableReason = rate || account.state !== 'signed_in' ? undefined
     : piAccess && !piHasAllowance ? 'Pi access disabled'
     : !pricingCapacity ? 'Token allowance uncalibrated'
-    : zai || mimo ? 'Priced tier unverified' : kimi ? 'Membership price unknown' : 'Monthly price unknown';
+    : zai ? 'Priced tier unverified' : kimi ? 'Membership price unknown' : 'Monthly price unknown';
   if (history && historyKey && saved && Object.keys(saved).length) history[historyKey] = saved;
   const displayWindows = saved ? restoreEstimates(windows, saved, now) : windows;
   const issues = displayWindows.length === 0 ? view?.issues ?? [] : [];
@@ -917,7 +826,7 @@ function endTime(window: SubscriptionWindow) {
 }
 
 export function withAllowances(
-  listing: SubscriptionListing | undefined, rollup: VigorRollup | undefined, evidence: UsageEvidence | undefined, now: number,
+  listing: SubscriptionListing | undefined, evidence: UsageEvidence | undefined, now: number,
   browserIssues?: Record<string, string>, history?: AllowanceHistory,
 ): SubscriptionListing | undefined {
   if (!listing) return undefined;
@@ -932,11 +841,10 @@ export function withAllowances(
   const ambiguous = new Set(fingerprints.filter(own => fingerprints.some(other => other.account !== own.account
     && other.plan === own.plan && Math.abs(other.reset - own.reset) <= 8_000)).map(entry => entry.account));
   const withoutCalibration = { ...evidence, codexWeeklyCalibration: undefined };
-  const saved = new Map(rollup?.subscriptions.map((entry) => [subscriptionKey(entry.driver, entry.subscription), entry.result]));
   return { drivers: listing.drivers.map((driver) => ({
     ...driver, subscriptions: driver.subscriptions?.map((account) => {
       const key = subscriptionKey(driver.driver, account.id);
-      const view = allowance(driver.driver, account, saved.get(key), evidence, now);
+      const view = allowance(driver.driver, account, evidence, now);
       const metrics = subscriptionMetrics(driver.driver, account, view,
         ambiguous.has(account) ? withoutCalibration : evidence, now, history);
       // The backend keys Browser usage issues as `driver/subscription`.

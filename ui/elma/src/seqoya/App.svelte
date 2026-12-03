@@ -44,7 +44,7 @@
   let monthlyEtcForecasts = $state.raw(readMonthlyEtcForecasts());
   const projection = $derived.by(() => {
     const history = { ...allowanceHistory };
-    const listing = withAllowances(vigorAccounts ?? subscriptions.listing, vigor.rollup, combinedEvidence, now, browserIssues, history);
+    const listing = withAllowances(vigorAccounts ?? subscriptions.listing, combinedEvidence, now, browserIssues, history);
     return { listing, history };
   });
   const subscriptionsWithScores = $derived(withUserScores(projection.listing, userScores));
@@ -154,11 +154,9 @@
 
     async function withActivity(listing: SubscriptionListing): Promise<SubscriptionListing> {
       const drivers = await Promise.all(listing.drivers.map(async (entry) => {
-        if ((entry.driver !== 'mimo' && entry.driver !== 'pi') || !entry.subscriptions) return entry;
+        if (entry.driver !== 'pi' || !entry.subscriptions) return entry;
         const accounts = await Promise.all(entry.subscriptions.map(async (subscription) => {
-          const hasActivity = (entry.driver === 'mimo' && subscription.family === 'xiaomi')
-            || (entry.driver === 'pi' && subscription.family === 'chatgpt');
-          if (!hasActivity) return subscription;
+          if (subscription.family !== 'chatgpt') return subscription;
           try {
             const activity = await bridge.call<SubscriptionActivity>('accounts.activity', {
               driver: entry.driver, subscription: subscription.id,
