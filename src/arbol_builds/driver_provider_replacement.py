@@ -189,7 +189,9 @@ def _resume(registry: Path, home: Path, receipt: Object, current: Object, author
                 "provider": receipt["provider"]}
 
     with ExitStack() as locks:
-        locks.enter_context(pin_payloads(registry, list(packages.values())))
+        # Only the candidate provider is pinned. The kept Driver Builds are held exclusively below, and a shared
+        # pin of the same guard in this process would refuse that.
+        locks.enter_context(pin_payloads(registry, [packages["arbol"]]))
         for authority, row in zip(authorities, before["components"], strict=True):
             try:
                 descriptor = open_use_guard(str(registry), authority.component, row["build"], exclusive=True)
