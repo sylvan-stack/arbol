@@ -25,6 +25,7 @@ from __future__ import annotations
 import json
 import os
 import stat
+from collections.abc import Callable
 from contextlib import ExitStack
 from pathlib import Path
 from pwd import getpwuid
@@ -396,41 +397,59 @@ def _resume(registry: Path, home: Path, receipt: Object, current: Object, named:
                 archive_custody(authority, lease, binding, taint_expected=row["taintSha256"] is not None)
                 verify_custody_archive(authority, binding)
 
-        acceptances = private_directory(shared / "acceptances")
-        _immutable(private_directory(shared / "promotions") / (after["promotionSha256"] + ".json"), promotion_raw)
-        promotion = decode(promotion_raw, limit=RECEIPT_LIMIT)
-        for authority in authorities:
-            acceptance = _acceptance(registry, promotion, packages["arbol"], packages[authority.component])
-            _immutable(acceptances / (sha256(canonical(acceptance)) + ".json"), canonical(acceptance))
-            authority.write("qualification", _qualification(authority.component, acceptance))
-        for row in after["components"]:
-            route = Path(row["launcher"])
-            desired = (sources[row["component"]], 0o755)
-            existing = driver_route_bytes(route)
-            old = next(item for item in before["components"] if item["component"] == row["component"])
-            if existing != desired:
-                if Path(old["launcher"]) != route:
-                    # Recorded in the retired folder: the new launcher is written beside no other.
-                    if existing is not None:
-                        raise Refusal(f"{row['component']} launcher changed outside the first deployment.")
-                    prepare_private(route.parent, home)
-                elif existing is None or sha256(existing[0]) != old["launcherSha256"]:
-                    raise Refusal(f"{row['component']} launcher changed outside the first deployment.")
-                publish_driver_route(route, existing, desired)
-        gate_path = shared / "gate.json"
-        if read_bytes(gate_path) not in (old_gate_raw, gate_raw):
-            raise Refusal("The installed gate changed outside the first deployment.")
-        publish_bytes(gate_path, gate_raw)
-        if verify_gate(registry).digest != receipt["gateSha256"]:
-            raise Refusal("The published gate does not verify.")
-        for authority, row in zip(authorities, after["components"], strict=True):
-            payload = packages[authority.component]
-            if verify_acceptance(authority, payload) != _acceptance(registry, promotion, packages["arbol"], payload):
-                raise Refusal(f"{authority.component} acceptance does not verify.")
-            authority.write("control", _normal(row))
-            verify_custody_archive(authority, binding, allow_normal=True)
-        if _bound_packages(registry, home, after, verify_gate(registry), allow_standalone_codex=True) != packages:
-            raise Refusal("The deployed Driver cohort does not verify.")
+        publish_cohort(registry, home, authorities, before, after, packages, sources, promotion_raw,
+                       old_gate_raw, gate_raw,
+                       reopened=lambda authority: verify_custody_archive(authority, binding, allow_normal=True))
         _immutable(complete_file, canonical(finished))
         publish(shared / "fresh-install.json", after)
         return {**finished, "phase": "complete"}
+
+
+def publish_cohort(registry: Path, home: Path, authorities: list[Authority], before: Object, after: Object,
+                   packages: dict[str, Payload], sources: dict[str, bytes], promotion_raw: bytes,
+                   old_gate_raw: bytes, gate_raw: bytes, *,
+                   reopened: Callable[[Authority], object] | None = None) -> None:
+    """Under every cohort guard and a closed installation record: publish the promotion, acceptances, launchers and
+    gate of ``after``, then reopen its four Drivers with their new epochs.
+
+    Each write compares exact bytes first, so an interrupted publication is repeated here. The first deployment
+    (DRV-6.28) and the provider replacement (DRV-6.30) share it. ``reopened`` runs for each Driver right after its
+    control is published.
+    """
+    shared = authorities[0].shared
+    acceptances = private_directory(shared / "acceptances")
+    _immutable(private_directory(shared / "promotions") / (after["promotionSha256"] + ".json"), promotion_raw)
+    promotion = decode(promotion_raw, limit=RECEIPT_LIMIT)
+    for authority in authorities:
+        acceptance = _acceptance(registry, promotion, packages["arbol"], packages[authority.component])
+        _immutable(acceptances / (sha256(canonical(acceptance)) + ".json"), canonical(acceptance))
+        authority.write("qualification", _qualification(authority.component, acceptance))
+    for row in after["components"]:
+        route = Path(row["launcher"])
+        desired = (sources[row["component"]], 0o755)
+        existing = driver_route_bytes(route)
+        old = next(item for item in before["components"] if item["component"] == row["component"])
+        if existing != desired:
+            if Path(old["launcher"]) != route:
+                # Recorded in the retired folder: the new launcher is written beside no other.
+                if existing is not None:
+                    raise Refusal(f"{row['component']} launcher changed outside this deployment.")
+                prepare_private(route.parent, home)
+            elif existing is None or sha256(existing[0]) != old["launcherSha256"]:
+                raise Refusal(f"{row['component']} launcher changed outside this deployment.")
+            publish_driver_route(route, existing, desired)
+    gate_path = shared / "gate.json"
+    if read_bytes(gate_path) not in (old_gate_raw, gate_raw):
+        raise Refusal("The installed gate changed outside this deployment.")
+    publish_bytes(gate_path, gate_raw)
+    if verify_gate(registry).digest != after["gateSha256"]:
+        raise Refusal("The published gate does not verify.")
+    for authority, row in zip(authorities, after["components"], strict=True):
+        payload = packages[authority.component]
+        if verify_acceptance(authority, payload) != _acceptance(registry, promotion, packages["arbol"], payload):
+            raise Refusal(f"{authority.component} acceptance does not verify.")
+        authority.write("control", _normal(row))
+        if reopened is not None:
+            reopened(authority)
+    if _bound_packages(registry, home, after, verify_gate(registry), allow_standalone_codex=True) != packages:
+        raise Refusal("The deployed Driver cohort does not verify.")

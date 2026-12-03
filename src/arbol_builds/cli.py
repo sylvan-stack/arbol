@@ -50,7 +50,7 @@ USAGE = ("arbol-builds build <component> [--repo <folder>] [--release-to <new-ev
          "| lock <component>@<build> | unlock <component>@<build> | prune <component> --keep <n> | prune --unused "
          "[--registry-dir <folder>] [--bin-dir <folder>] | release-run <run-directory> --evidence <report> "
          "| browser-release inspect | browser-release approved-source | browser-release retire <selected-build> <selected-sha256>"
-         "| driver-install fresh|replace|recover-custody|first-deployment <UUID> ... | driver-state <command> ..."
+         "| driver-install fresh|replace|replace-provider|recover-custody|first-deployment <UUID> ... | driver-state <command> ..."
          "; a Trunk is the component arbol-trunk/<code name>")
 COMMANDS = ("build", "list", "show", "withdraw", "prune", "lock", "unlock")
 SAFE_INTEGER = 2**53 - 1
