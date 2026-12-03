@@ -18,8 +18,8 @@ from os import stat_result
 from pathlib import Path, PurePosixPath
 from typing import Any, Literal, Protocol
 
-Tool = Literal["claude-code", "codex", "kimi-code", "pi", "mimo"]
-TOOLS: tuple[Tool, ...] = ("claude-code", "codex", "kimi-code", "pi", "mimo")
+Tool = Literal["claude-code", "codex", "kimi-code", "pi"]
+TOOLS: tuple[Tool, ...] = ("claude-code", "codex", "kimi-code", "pi")
 
 # A top-level session's kind by its tool's kind table (IMP-1.3, IMP-D6).
 Kind = Literal["owner", "agent_launched", "scheduled", "arbol_driver", "probe"]
@@ -304,8 +304,8 @@ LIVE_WINDOW = timedelta(minutes=10)
 
 def live_by_mtime(paths: Iterable[Path], clock: datetime) -> bool:
     """IMP-0's liveness by modification time: whether any of the session's files changed within 10 minutes of the run's
-    clock, an aware time. A file gone since the reader named it has just changed. Kimi Code adds its session lock and
-    Mimo uses `time_updated` instead, each in its own reader."""
+    clock, an aware time. A file gone since the reader named it has just changed. Kimi Code adds its session lock
+    in its own reader."""
     since = clock - LIVE_WINDOW
     for path in paths:
         try:
@@ -370,8 +370,8 @@ def unknown_record(record_type: object, where: str, *, conversation: bool) -> No
 
 @dataclass(frozen=True)
 class Source:
-    """What a reader reads: the tool's home, the Driver's state folder or None, the private work folder for Mimo's
-    database copy or None, the run's clock (an aware time), and the native IDs selected, or None for all."""
+    """What a reader reads: the tool's home, the Driver's state folder or None, the private work folder for Codex's
+    catalogue copy or None, the run's clock (an aware time), and the native IDs selected, or None for all."""
 
     home: Path
     driver_state: Path | None

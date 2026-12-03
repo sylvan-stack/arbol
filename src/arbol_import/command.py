@@ -30,7 +30,6 @@ _HOMES: dict[Tool, str] = {
     "codex": ".codex",
     "kimi-code": ".kimi-code",
     "pi": ".pi/agent",
-    "mimo": ".local/share/mimocode",
 }
 _DRIVER_STATE: dict[Tool, str] = {"claude-code": "claude", "codex": "codex"}
 _OPTIONAL_KINDS = frozenset({"arbol_driver", "probe"})

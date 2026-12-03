@@ -23,13 +23,12 @@ _RESULT_LIMIT = 200 * 1024
 _SHELL_NAMES = {
     "claude-code": frozenset({"Bash"}),
     "codex": frozenset({"commandExecution", "command_execution", "exec_command"}),
-    "mimo": frozenset({"bash"}),
     "pi": frozenset({"bash"}),
 }
 _SHELL_WRAPPER = re.compile(r"(?:.*/)?(?:sh|bash|zsh|dash|ksh|fish)")
 _SHELL_OPTIONS = re.compile(r"-[il]*c[il]*")
 _DRIVER_NAMES: dict[Tool, str] = {
-    "claude-code": "claude", "codex": "codex", "kimi-code": "kimi-code", "pi": "pi", "mimo": "mimo",
+    "claude-code": "claude", "codex": "codex", "kimi-code": "kimi-code", "pi": "pi",
 }
 
 
@@ -250,8 +249,8 @@ def _call_input(call: ToolCall, tool: Tool, working_folder: str) -> tuple[str, J
         command = source.get("command", argument if isinstance(argument, str) else None)
         if tool == "codex" and isinstance(command, list) and all(isinstance(word, str) for word in command):
             command = _codex_command([word for word in command if isinstance(word, str)])
-        cwd = source.get("workdir" if tool == "mimo" else "cwd")
-        if not isinstance(cwd, str) and tool in {"pi", "mimo"}:
+        cwd = source.get("cwd")
+        if not isinstance(cwd, str) and tool == "pi":
             cwd = working_folder
         shell_input: JsonObject = {"command": command if isinstance(command, str) else None}
         if isinstance(cwd, str):
