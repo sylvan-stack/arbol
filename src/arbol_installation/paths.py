@@ -100,7 +100,7 @@ def browser_mounts(home: Path | None = None) -> Path:
 
 def standalone_driver_command(component: str, home: Path | None = None) -> Path:
     """A standalone Driver's command: `arbol-codex-driver-standalone` for the whole standalone Codex Driver, and
-    `<component>-accounts` for the MiMo and Pi account helpers, since `bin/<component>` is the Driver gate. Their
+    `<component>-accounts` for the Pi account helper, since `bin/<component>` is the Driver gate. Their
     Builds are in `tools/<component>/<build>/`."""
     suffix = "-standalone" if component == "arbol-codex-driver" else "-accounts"
     return launcher_directory(home) / (component + suffix)

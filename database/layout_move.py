@@ -98,7 +98,7 @@ MAX_RETARGET_BYTES = 32 * 1024 * 1024
 MAX_RENAME_RECORD_BYTES = 65536
 RENAME_EXCL = 0x00000004  # Darwin sys/stdio.h
 WRITER_INVENTORY_FORMAT = 3
-SEALED_DRIVERS = frozenset(f"arbol-{name}-driver" for name in ("claude", "codex", "mimo", "pi"))
+SEALED_DRIVERS = frozenset(f"arbol-{name}-driver" for name in ("claude", "codex", "pi"))
 
 
 @dataclass(frozen=True)
@@ -1208,7 +1208,7 @@ def verify_staged_move(
             or type(gate["version"]) is not int or gate["version"] != 1 or gate["kind"] != "driver-gate"
             or gate["providerPayloadSha256"] != provider or not isinstance(gate["components"], list)
             or len(gate["components"]) != len(SEALED_DRIVERS)):
-        raise RecoveryError("The staged Driver gate does not bind the verified provider and all four launchers.")
+        raise RecoveryError("The staged Driver gate does not bind the verified provider and every Driver launcher.")
     platform = os.uname()
     for component, row in zip(sorted(SEALED_DRIVERS), gate["components"], strict=True):
         if (not isinstance(row, dict) or row.keys() != {"component", "launcher", "launcherSha256"}

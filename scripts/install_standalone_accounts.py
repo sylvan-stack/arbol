@@ -22,7 +22,7 @@ from arbol_builds.driver_admission import private_directory
 from arbol_builds.driver_payload import load
 from arbol_installation.paths import native_pi, prepare_private, standalone_driver_command, tool_directory
 
-NAMES = ("arbol-pi-driver", "arbol-mimo-driver")
+NAMES = ("arbol-pi-driver",)
 MARKER = "# standalone Arbol account driver"
 
 
@@ -32,7 +32,7 @@ def install(candidate: Path) -> tuple[str, Path]:
     component, build = record["component"], record["build"]
     if (component not in NAMES or not isinstance(build, str) or not re.fullmatch("[1-9a-f][0-9a-f]*", build)
             or record["status"] != "working" or record["source"]["uncommittedChanges"] is not False):
-        raise ValueError("Select a working numbered Pi or MiMo package built from committed source.")
+        raise ValueError("Select a working numbered Pi package built from committed source.")
     payload = load(candidate / "driver-payload", component, build)
     if payload.descriptor["source"]["commit"] != record["source"]["commit"]:
         raise ValueError("The sealed payload and Build record identify different source.")
@@ -66,11 +66,9 @@ def install(candidate: Path) -> tuple[str, Path]:
         command = shlex.join([*installed.prefix, "--standalone-accounts"])
         with tempfile.TemporaryDirectory(dir=route.parent) as scratch:
             launcher = Path(scratch) / component
-            environment = ""
-            if component == "arbol-pi-driver":
-                native = native_pi(home)
-                native_path = f"{native / 'node_modules/.bin'}:{native / 'node-bin'}"
-                environment = f'export PATH={shlex.quote(native_path)}:"$PATH"\n'
+            native = native_pi(home)
+            native_path = f"{native / 'node_modules/.bin'}:{native / 'node-bin'}"
+            environment = f'export PATH={shlex.quote(native_path)}:"$PATH"\n'
             launcher.write_text(f'#!/bin/sh\n{MARKER}\n{environment}exec {command} "$@"\n')
             launcher.chmod(0o755)
             os.replace(launcher, route)

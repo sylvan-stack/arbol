@@ -26,7 +26,7 @@ if TYPE_CHECKING:
     from .driver_payload import CandidateScope
 
 Object = dict[str, Any]
-COMPONENTS = tuple(f"arbol-{name}-driver" for name in ("claude", "codex", "mimo", "pi"))
+COMPONENTS = tuple(f"arbol-{name}-driver" for name in ("claude", "codex", "pi"))
 LIMIT = 4096
 MANIFEST_LIMIT = 32 * 1024 * 1024
 HEX = re.compile(r"[0-9a-f]{64}\Z", re.ASCII)
@@ -1016,7 +1016,7 @@ def archive_terminal(authority: Authority, descriptor: int, *, candidate: Candid
 def deployment_mutex(registry: Path) -> Iterator[None]:
     """Serialize first-time authority creation and resumable rollout publication.
 
-    This independent stable lock never substitutes for the four lexical short
+    This independent stable lock never substitutes for the Drivers' lexical short
     control mutexes or component admission. No child/operator work runs under it.
     """
     shared = private_directory(registry / ".driver-qualification", create=True)

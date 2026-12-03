@@ -956,7 +956,7 @@ def retention(registry: str, component: str) -> Retention:
                 validate("deployment", value)
                 if value["phase"] != "complete":
                     # Includes before-images and all old/new tuples during a
-                    # partially installed/restaged all-four rollout.
+                    # partially installed/restaged rollout of every Driver.
                     return Retention(all_builds=True)
             retain_all = False
             for authority in authorities:

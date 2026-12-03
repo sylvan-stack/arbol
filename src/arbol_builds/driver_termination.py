@@ -2,8 +2,8 @@
 
 A process is identified by its PID and kernel process-start time only
 (DRV-6.26). Callers hold every exclusive cohort guard: the deployment mutex or
-the Build-use guards, all four control mutexes and all four exclusive
-admission leases. Nothing here runs automatically; only the closed
+the Build-use guards, every Driver's control mutex and every Driver's
+exclusive admission lease. Nothing here runs automatically; only the closed
 deployment's drain and the installed custody recovery call it.
 """
 
@@ -99,7 +99,7 @@ def recorded_identities(authority: Authority) -> list[Object]:
 
 
 def payload_roots(registry: Path, providers: Iterable[Payload]) -> list[Path]:
-    """The four Drivers' installed payload folders and each named provider's own ``driver-payload``.
+    """The Drivers' installed payload folders and each named provider's own ``driver-payload``.
 
     Only the provider Builds a gate names count, and only their ``driver-payload``
     subtree: the rest of the ``arbol`` stable folder holds other Arbol processes,

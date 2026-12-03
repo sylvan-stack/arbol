@@ -151,7 +151,7 @@ def install_fresh(registry: Path, provider: Payload, producers: dict[str, Payloa
     if (provider.component != "arbol" or not Path(__file__).resolve().is_relative_to(provider.root)
             or set(producers) != set(COMPONENTS) or set(routes) != set(COMPONENTS)
             or set(state_paths) != set(COMPONENTS)):
-        raise Refusal("Fresh Driver installation requires the exact packaged provider and all four Drivers.")
+        raise Refusal("Fresh Driver installation requires the exact packaged provider and every Driver.")
     state_root = installation_root(home) / "driver-state" / session
     route_root = launcher_directory(home)
     names = [name.removeprefix("arbol-").removesuffix("-driver") for name in COMPONENTS]

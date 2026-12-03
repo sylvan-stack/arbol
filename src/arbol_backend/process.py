@@ -35,7 +35,7 @@ START_SECONDS = 12.0
 READY_MAX = 4096
 
 
-STANDALONE_DRIVERS = {"codex", "pi", "mimo"}
+STANDALONE_DRIVERS = {"codex", "pi"}
 
 
 def standalone_driver_route(identity: Identity, driver: str) -> Path | None:

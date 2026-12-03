@@ -16,7 +16,7 @@ from .database import Database, Session
 from .model import Refused
 
 DRIVER = re.compile(r"[a-z][a-z0-9-]{0,79}\Z")
-PROOF_DRIVERS = frozenset({"claude", "codex", "mimo", "pi"})
+PROOF_DRIVERS = frozenset({"claude", "codex", "pi"})
 PROOF_TOKEN = re.compile(r"[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]\Z")
 
 

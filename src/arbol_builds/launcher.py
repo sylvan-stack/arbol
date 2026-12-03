@@ -575,8 +575,8 @@ def launch(registry: str, component: str, args: list[str], *, schema: tuple[int,
         signal.signal(signal.SIGPIPE, signal.SIG_DFL)
         signal.signal(signal.SIGXFSZ, signal.SIG_DFL)
         if driver_launch is not None:
-            if component not in ("arbol-claude-driver", "arbol-codex-driver", "arbol-mimo-driver", "arbol-pi-driver"):
-                raise OSError("Driver admission applies only to the four registered Drivers.")
+            if component not in ("arbol-claude-driver", "arbol-codex-driver", "arbol-pi-driver"):
+                raise OSError("Driver admission applies only to the registered Drivers.")
             return driver_launch(registry, component, selected, args, entry, use_descriptor)
         # Browser-private selection context, never a public command option. Overwrite
         # a caller copy. Other components retain their exact environment behavior.
