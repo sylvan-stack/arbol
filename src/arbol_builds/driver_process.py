@@ -269,7 +269,8 @@ class Guardian:
             acceptance = authority.read("qualification")["acceptanceSha256"]
             owner = process_identity(os.getpid())
             with authority.mutex():
-                control = normal_control(authority, candidate=candidate)
+                # The one reconciliation of a launch that also archives settled invocations (DRV-6.29).
+                control = normal_control(authority, candidate=candidate, settle=True)
                 lease = authority.lease()
                 invocation, writer = token(), token()
                 guardian = cls(authority, payload, invocation, writer, control["epoch"],

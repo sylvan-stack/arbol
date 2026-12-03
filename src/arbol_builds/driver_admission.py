@@ -571,8 +571,12 @@ def fresh_install(registry: Path, *, retired: bool = False) -> Object | None:
 
 
 def normal_control(authority: Authority, *, epoch: str | None = None,
-                   candidate: CandidateScope | None = None) -> Object:
-    """Caller holds the mutex. A durable closed deployment overrides normal controls."""
+                   candidate: CandidateScope | None = None, settle: bool = False) -> Object:
+    """Caller holds the mutex. A durable closed deployment overrides normal controls.
+
+    ``settle`` is for the admission of a new launch only: it archives the
+    invocations this reconciliation found settled (DRV-6.29).
+    """
     control = authority.read("control")
     if control["phase"] != "normal" or (epoch is not None and control["epoch"] != epoch):
         refuse()
@@ -592,9 +596,12 @@ def normal_control(authority: Authority, *, epoch: str | None = None,
     if taint is not None:
         if taint["component"] != authority.component or taint["reason"] != "legacy":
             refuse()
-    if not reconcile(authority, control=control, candidate=candidate).unknown:
-        return control
-    refuse()
+    custody = reconcile(authority, control=control, candidate=candidate)
+    if custody.unknown:
+        refuse()
+    if settle:
+        settle_terminal(authority, control, custody)
+    return control
 
 
 def custody_loss(authority: Authority, *, invocation: str, epoch: str,
@@ -708,6 +715,10 @@ def reconcile(authority: Authority, *, control: Object | None = None, persist_un
     try:
         if (authority.folder / "archive" / "custody-pending.json").exists():
             refuse()  # Only closed exclusive archive recovery may interpret missing directories.
+        if os.path.lexists(authority.folder / "archive" / SETTLE_JOURNAL):
+            if not persist_unknown:
+                refuse()  # A reader that must not write cannot finish the interrupted archive.
+            _complete_settlement(authority, control)
         root = private_directory(authority.folder / "writers")
         for invocation in sorted(root.iterdir()):
             if not valid_token(invocation.name):
@@ -824,6 +835,110 @@ def reconcile(authority: Authority, *, control: Object | None = None, persist_un
         if persist_unknown:
             custody_loss(authority, invocation=token(), epoch=control["epoch"], payload_sha256=None)
     return Custody(tuple(writers.values()), tuple(handoffs.values()), active, pending, unknown)
+
+
+SETTLE_JOURNAL = "settle-pending.json"
+SETTLED_TREES = ("writers", "handoffs", "normal-admissions")
+
+
+def _settle_moves(authority: Authority, journal: Object) -> list[tuple[Path, Path]]:
+    """Every rename one settled invocation needs; its writer folder goes last."""
+    live = authority.folder
+    settled = live / "archive" / "settled" / journal["epoch"]
+    names = [("handoffs", handoff + suffix) for handoff in journal["handoffs"]
+             for suffix in (".json", ".context.json")]
+    if journal["admission"]:
+        names.append(("normal-admissions", journal["invocation"] + ".json"))
+    names.append(("writers", journal["invocation"]))
+    return [(live / tree / name, settled / tree / name) for tree, name in names]
+
+
+def _complete_settlement(authority: Authority, control: Object) -> None:
+    """Under the control mutex: finish the renames a durable settle journal names (DRV-6.29).
+
+    The journal was published after a reconciliation proved its invocation
+    settled, so finishing it guesses nothing. Each named record is at its live
+    place or at its archived place; any other state is unknown custody.
+    """
+    archive = private_directory(authority.folder / "archive")
+    path = archive / SETTLE_JOURNAL
+    journal = read(path)
+    fields(journal, "version kind component epoch invocation handoffs admission")
+    handoffs = journal["handoffs"]
+    if (journal["kind"] != "driver-custody-settle" or journal["component"] != authority.component
+            or journal["epoch"] != control["epoch"] or not valid_token(journal["invocation"])
+            or type(journal["admission"]) is not bool or not isinstance(handoffs, list) or not handoffs
+            or any(not valid_token(item) for item in handoffs) or handoffs != sorted(set(handoffs))):
+        refuse()
+    settled = private_directory(private_directory(archive / "settled", create=True) / journal["epoch"], create=True)
+    for tree in SETTLED_TREES:
+        private_directory(settled / tree, create=True)
+    touched: set[Path] = set()
+    for source, target in _settle_moves(authority, journal):
+        if os.path.lexists(target):
+            if os.path.lexists(source):
+                refuse()
+            continue
+        info = source.lstat()  # Missing at both places: FileNotFoundError, unknown custody.
+        if source.parent.name == "writers":
+            private_directory(source)
+        elif not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or stat.S_IMODE(info.st_mode) != 0o600:
+            refuse()
+        os.rename(source, target)
+        touched.update((source.parent, target.parent))
+    for folder in sorted(touched):
+        sync_directory(folder)
+    remove(path)
+
+
+def settle_terminal(authority: Authority, control: Object, custody: Custody) -> int:
+    """Under the control mutex, after a reconciliation that found nothing unknown (DRV-6.29).
+
+    Archive each invocation whose every writer record is terminal, whose every
+    handoff is accepted and whose recorded processes are gone. The records are
+    renamed into ``archive/settled/<epoch>/`` with their exact bytes. An active
+    writer, a pending handoff and every record of their invocations stay live:
+    death alone never settles anything. A check that cannot conclude leaves the
+    invocation in place and never taints custody. Returns how many were archived.
+    """
+    from .driver_process import matches
+
+    if custody.unknown or control["phase"] != "normal":
+        return 0
+    writers: dict[str, list[Object]] = {}
+    for writer in custody.writers:
+        writers.setdefault(writer["invocation"], []).append(writer)
+    transfers: dict[str, list[Object]] = {}
+    for handoff in custody.handoffs:
+        transfers.setdefault(handoff["invocation"], []).append(handoff)
+    path = authority.folder / "archive" / SETTLE_JOURNAL
+    archived = 0
+    for invocation, rows in writers.items():
+        handoffs = transfers.get(invocation, [])
+        if (not handoffs or any(row["phase"] != "terminal" for row in rows)
+                or any(row["phase"] != "accepted" or row["contextSha256"] is None for row in handoffs)):
+            continue
+        try:
+            # Every handoff context names the process of one of these writers.
+            if any(matches({key: row[key] for key in ("pid", "startedAt")}) for row in rows):
+                continue
+            journal = {"version": 1, "kind": "driver-custody-settle", "component": authority.component,
+                       "epoch": control["epoch"], "invocation": invocation,
+                       "handoffs": sorted(row["handoff"] for row in handoffs),
+                       "admission": os.path.lexists(
+                           authority.folder / "normal-admissions" / (invocation + ".json"))}
+            if len(canonical(journal)) > LIMIT:
+                continue
+        except (OSError, ValueError):
+            continue
+        try:
+            publish(path, journal)
+        except (OSError, ValueError):
+            if not os.path.lexists(path):
+                return archived  # Nothing durable was started; the launch goes on.
+        _complete_settlement(authority, control)
+        archived += 1
+    return archived
 
 
 def _exclusive(authority: Authority, descriptor: int) -> None:
@@ -1053,6 +1168,15 @@ def archive_custody(authority: Authority, descriptor: int, binding: Object, *,
             private_directory(source)
             if next(source.iterdir(), None) is not None:
                 refuse()
+    pending = authority.folder / "archive" / SETTLE_JOURNAL
+    if os.path.lexists(pending):
+        # An interrupted settle (DRV-6.29) names records these trees now hold; it stays with them.
+        if os.path.lexists(destination / SETTLE_JOURNAL):
+            refuse()
+        read_bytes(pending)
+        os.rename(pending, destination / SETTLE_JOURNAL)
+        sync_directory(destination)
+        sync_directory(pending.parent)
     if not completed:
         publish(complete_path, complete)
     for name in CUSTODY_NAMES[:3]:
