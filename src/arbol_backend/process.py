@@ -1,4 +1,4 @@
-"""Launcher-only child calls; timed-out mutations remain tracked, never killed."""
+"""Launcher-only child calls; timed-out mutations and Driver gate reads remain tracked, never killed."""
 
 from __future__ import annotations
 
@@ -227,6 +227,7 @@ class Programs:
         identity = kind, key
         if identity in self.running:
             raise Refused("in_progress", "This command is still running.")
+        gated = False
         if program == "arbol-exchanges":
             arguments = [str(self.identity.package / "bin/arbol"), EXCHANGE_RUNTIME_COMMAND]
             if self.identity.fixture:
@@ -238,6 +239,10 @@ class Programs:
         else:
             standalone = standalone_driver_route(self.identity, program.removeprefix("arbol-").removesuffix("-driver"))
             arguments = [str(standalone or self.identity.bin_dir / program)]
+            # A gate launcher registers itself and the Driver's main process as cooperative writers (DRV-6.21)
+            # and takes signals with their default effect until that handoff is accepted. Ending it in between
+            # leaves custody unresolved and the Driver closed until recover-custody, so it is never signalled.
+            gated = standalone is None
         arguments += args
         env = {key: value for key, value in os.environ.items()
                if not key.startswith("PG") and key not in
@@ -262,7 +267,7 @@ class Programs:
                     stdout=output,
                     stderr=subprocess.DEVNULL,
                 ),
-                kind in ("list", "account"),
+                kind in ("list", "account") and not gated,
                 output,
             )
         except OSError as error:
@@ -331,5 +336,5 @@ class Programs:
             if child.process.poll() is None:
                 # Reap the detached manager eventually without holding shutdown or logging Popen warnings.
                 threading.Thread(target=child.process.wait, daemon=True).start()
-        # Never signal an unresolved start/stop/settle, and never wait for it here.
+        # Never signal an unresolved start/stop/settle or a Driver gate read, and never wait for it here.
         self.running.clear()
