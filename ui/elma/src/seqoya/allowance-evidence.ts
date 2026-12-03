@@ -291,7 +291,7 @@ function mimoQuota(account: SubscriptionRecord, saved: Result | undefined, readi
 
 function chatGPTQuota(account: SubscriptionRecord, reading: UsageEvidence['piChatGPT'], now: number): AllowanceView {
   if (!matches(reading, account, now)) {
-    return { issues: ['Pi quota has no saved dashboard reading. Open in ChatGPT and check Connected App Limits for this sign-in.'] };
+    return { issues: ['No ChatGPT quota reading for Pi. Refresh Subscriptions or open ChatGPT.'] };
   }
   const report = account.lastUsage;
   const windows: Quota['windows'] = [];
@@ -939,7 +939,8 @@ export function withAllowances(
       const view = allowance(driver.driver, account, saved.get(key), evidence, now);
       const metrics = subscriptionMetrics(driver.driver, account, view,
         ambiguous.has(account) ? withoutCalibration : evidence, now, history);
-      const browserIssue = browserIssues?.[key];
+      // The backend keys Browser usage issues as `driver/subscription`.
+      const browserIssue = browserIssues?.[`${driver.driver}/${account.id}`] ?? browserIssues?.[key];
       if (browserIssue && account.state === 'signed_in') metrics.issues = [...(metrics.issues ?? []), browserIssue];
       return { ...account, allowance: view, metrics };
     }),
