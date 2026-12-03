@@ -250,7 +250,7 @@ def validate(kind: str, value: Object) -> None:
     if kind in ("context", "operation", "result") and value.get("operation") == "identity-recover":
         names += " subscription"
     fields(value, names)
-    if "component" in value and value["component"] not in COMPONENTS:
+    if "component" in value and value["component"] not in cohort_members():
         refuse()
     for key in ("epoch", "invocation", "writer", "handoff", "child", "nonce", "challenge", "attempt", "generation", "checkpoint"):
         if key in value and not valid_token(value[key]):
@@ -333,6 +333,56 @@ def validate_retired(kind: str, value: Object) -> Object:
     return current
 
 
+# Set only while `driver-install replace-provider` runs (DRV-6.30): the Driver names of the installed record, which
+# may hold a member that this tool's list no longer names. No retired name is written here; the record supplies it.
+DRIVER_NAME = re.compile(r"arbol-[a-z][a-z0-9]{0,31}-driver\Z", re.ASCII)
+_INSTALLED_COHORT: ContextVar[tuple[str, ...]] = ContextVar("installed_cohort", default=COMPONENTS)
+
+
+def member_names(rows: object) -> tuple[str, ...]:
+    """The Driver names that the rows of an installation record carry: this tool's list, with or without members
+    that the list no longer names. Only the names are checked here; the record's reader checks every row."""
+    if not isinstance(rows, list) or len(rows) > 16:
+        refuse()
+    names: list[str] = []
+    for row in rows:
+        name = row.get("component") if isinstance(row, dict) else None
+        if not isinstance(name, str) or DRIVER_NAME.fullmatch(name) is None:
+            refuse()
+        names.append(name)
+    if names != sorted(set(names)) or not set(COMPONENTS) <= set(names):
+        refuse()
+    return tuple(names)
+
+
+@contextmanager
+def installed_cohort(names: tuple[str, ...]) -> Iterator[None]:
+    """Read the installed cohort with the Drivers its record names, for the duration of the provider replacement
+    only. Every reader keeps this tool's list beside it."""
+    if names != member_names([{"component": name} for name in names]):
+        refuse()
+    token = _INSTALLED_COHORT.set(names)
+    try:
+        yield
+    finally:
+        _INSTALLED_COHORT.reset(token)
+
+
+def cohort_members() -> tuple[str, ...]:
+    """The Drivers one record may name: this tool's list, and during a provider replacement the installed list."""
+    return _INSTALLED_COHORT.get()
+
+
+def cohort_names(rows: object, *, provider: bool = False) -> tuple[str, ...]:
+    """The list that the rows of a cohort record must follow, chosen by their number: this tool's list, or during a
+    provider replacement the installed one. ``provider`` adds the ``arbol`` row of a registration group."""
+    for names in (COMPONENTS, cohort_members()):
+        expected = tuple(sorted((*names, "arbol"))) if provider else names
+        if isinstance(rows, list) and len(rows) == len(expected):
+            return expected
+    refuse()
+
+
 # Set only while `driver-install first-deployment` runs (DRV-6.28): records naming the retired registry path
 # ~/Builds/registries/arbol are accepted when the moved registry ~/.arbol/builds/arbol has their device and inode.
 _RELOCATED_REGISTRY: ContextVar[bool] = ContextVar("relocated_registry", default=False)
@@ -386,7 +436,7 @@ class Authority:
 
     def __post_init__(self) -> None:
         private_directory(self.registry)
-        if self.component not in COMPONENTS:
+        if self.component not in cohort_members():
             refuse()
 
     @property
@@ -492,7 +542,7 @@ def normal_context(value: Object) -> None:
 
     fields(value, "version kind role registry registrySha256 component epoch invocation writer parent process handoff nonce payloadSha256 acceptanceSha256 entry")
     if (value["kind"] != "driver-admission-context" or value["role"] not in ("main", "helper")
-            or value["component"] not in COMPONENTS or not isinstance(value["registry"], str)):
+            or value["component"] not in cohort_members() or not isinstance(value["registry"], str)):
         refuse()
     for key in ("epoch", "invocation", "writer", "handoff", "nonce"):
         if not valid_token(value[key]):
@@ -551,11 +601,10 @@ def fresh_install(registry: Path, *, retired: bool = False) -> Object | None:
     if (value["kind"] != "driver-fresh-install" or value["mode"] != "fresh"
             or value["phase"] not in ("staging", "complete")
             or not canonical_uuid(value["session"])
-            or any(not valid_hash(value[name]) for name in ("registrySha256", "gateSha256", "promotionSha256"))
-            or not isinstance(value["components"], list) or len(value["components"]) != len(COMPONENTS)):
+            or any(not valid_hash(value[name]) for name in ("registrySha256", "gateSha256", "promotionSha256"))):
         refuse()
     row_fields = set("component build payloadSha256 launcher launcherSha256 stateDirectory stateDirectoryIdentity epoch".split())
-    for name, row in zip(COMPONENTS, value["components"], strict=True):
+    for name, row in zip(cohort_names(value["components"]), value["components"], strict=True):
         if (not isinstance(row, dict) or set(row) != row_fields or row["component"] != name
                 or not isinstance(row["build"], str) or not isinstance(row["launcher"], str)
                 or not isinstance(row["stateDirectory"], str) or not valid_hash(row["payloadSha256"])

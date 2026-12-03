@@ -26,6 +26,8 @@ from .driver_admission import (
     Object,
     canonical,
     canonical_uuid,
+    cohort_members,
+    cohort_names,
     decode,
     fields,
     fresh_install,
@@ -262,7 +264,7 @@ def _manifest(raw: bytes, root: Path) -> Object:
 def _descriptor(raw: bytes, manifest: Object, manifest_raw: bytes, component: str, build: str) -> Object:
     value = decode(raw)
     fields(value, "version kind component build source interpreter entry helpers importRoots payloadManifestSha256 capabilities")
-    if (value["kind"] != "driver-capability" or component not in (*COMPONENTS, "arbol")
+    if (value["kind"] != "driver-capability" or component not in (*cohort_members(), "arbol")
             or value["component"] != component or value["build"] != build or not BUILD.fullmatch(build)
             or value["payloadManifestSha256"] != sha256(manifest_raw)):
         refuse()
@@ -378,11 +380,10 @@ def _private_registration(registry: Path, component: str, build: str, folder: Pa
     raw = read_bytes(history / (digest + ".json"), limit=MANIFEST_LIMIT)
     group = decode(raw, limit=MANIFEST_LIMIT)
     fields(group, "version kind scope builds")
-    expected = sorted((*COMPONENTS, "arbol"))
     if (sha256(raw) != digest or group["kind"] != "driver-build-registration"
-            or group["scope"] not in registry_scopes(registry) or not isinstance(group["builds"], list)
-            or len(group["builds"]) != len(expected)):
+            or group["scope"] not in registry_scopes(registry)):
         refuse()
+    expected = cohort_names(group["builds"], provider=True)
     selected: Object | None = None
     row_fields = set("component build source manifestSha256 descriptorSha256 recordSha256 entry entrySha256 entryMode candidate".split())
     for name, row in zip(expected, group["builds"], strict=True):
@@ -404,7 +405,7 @@ def _registered_payload(registry: Path, component: str, build: str) -> tuple[Obj
     """Read one physical registered image, without assigning launch authority."""
     from .launcher import executable_entry, valid_record
 
-    if component not in (*COMPONENTS, "arbol") or BUILD.fullmatch(build) is None:
+    if component not in (*cohort_members(), "arbol") or BUILD.fullmatch(build) is None:
         refuse()
     private_directory(registry)
     folder = private_directory(registry / component / build)
@@ -568,10 +569,8 @@ def _gate_document(raw: bytes) -> Object:
     if value["kind"] != "driver-gate" or not valid_hash(value["providerPayloadSha256"]):
         refuse()
     components = value["components"]
-    if not isinstance(components, list) or len(components) != len(COMPONENTS):
-        refuse()
     routes: set[Path] = set()
-    for component, row in zip(COMPONENTS, components, strict=True):
+    for component, row in zip(cohort_names(components), components, strict=True):
         if (not isinstance(row, dict) or set(row) != {"component", "launcher", "launcherSha256"}
                 or row["component"] != component or not valid_hash(row["launcherSha256"])
                 or not isinstance(row["launcher"], str)):
