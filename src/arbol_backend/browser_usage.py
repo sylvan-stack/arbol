@@ -59,7 +59,7 @@ def report(provider: Provider, value: Any) -> tuple[Params, list[str]]:
     optional = {
         ("codex", "chatgpt"): {"plan", "resetCredits"}, ("pi", "chatgpt"): {"plan", "piCapPercent"},
         ("claude", "anthropic"): {"plan", "resetCredits"}, ("pi", "deepseek"): {"deepseekBalance"},
-        ("mimo", "xiaomi"): {"plan", "mimoCredits"}, ("pi", "minimax"): {"minimax", "minimaxApi"},
+        ("pi", "minimax"): {"minimax", "minimaxApi"},
     }
     required = {"observedAt", "windows"}
     if not isinstance(value, dict) or not required <= value.keys() <= required | optional.get(provider, set()):
@@ -75,7 +75,7 @@ def report(provider: Provider, value: Any) -> tuple[Params, list[str]]:
     if not isinstance(rows, list) or len(rows) > 3:
         raise ValueError
     driver, subscription = provider
-    if rows and subscription in ("xiaomi", "deepseek"):
+    if rows and subscription == "deepseek":
         raise ValueError
     for row in rows:
         if not isinstance(row, dict) or not row.keys() <= {"minutes", "usedPercent", "resetAt", "creditsTotal"}:
@@ -125,17 +125,6 @@ def report(provider: Provider, value: Any) -> tuple[Params, list[str]]:
         balance = amount(value.get("deepseekBalance"))
         extra["apiBalance"] = {"balance": balance, "observedAt": observed.isoformat()}
         extra["balances"] = [{"currency": "USD", "amount": balance}]
-    if subscription == "xiaomi":
-        credits = value.get("mimoCredits")
-        if not isinstance(credits, dict) or credits.keys() != {"total", "remaining", "resetAt"}:
-            raise ValueError
-        total, remaining = amount(credits["total"]), amount(credits["remaining"])
-        if not total.isdecimal() or not remaining.isdecimal() or not 0 <= int(remaining) <= int(total) <= 10**15 or not int(total):
-            raise ValueError
-        extra["planCredits"] = {"total": total, "remaining": remaining}
-        windows.append({"label": "Token Plan", "windowMinutes": 43200, "kind": "other", "resource": "credits",
-                        "resetsAt": instant(credits["resetAt"]).isoformat(),
-                        "usedPercent": (int(total) - int(remaining)) * 100 / int(total)})
     if provider == ("pi", "minimax") and "minimaxApi" in value:
         api = value["minimaxApi"]
         if ("minimax" in value or windows or not isinstance(api, dict)
