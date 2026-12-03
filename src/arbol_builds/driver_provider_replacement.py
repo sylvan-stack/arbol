@@ -14,6 +14,14 @@ mutexes and the four exclusive admission leases it archives the remaining
 terminal custody, publishes the new gate, launchers, acceptances and epochs
 together, and reopens. The four Driver Builds, their state directories and
 native provider files stay in place.
+
+The command refuses today. A Driver Build starts only under the provider that
+its own registration group lists (DRV-6.24), and the group of a registered
+Build never changes. On 3 December 2026 the command published a provider the
+installed Driver Builds were not registered with: every Driver start was
+refused and left a custody-loss taint. ``_registered_provider`` now stops the
+command before anything is registered or published. Installing a provider
+needs Driver Builds registered together with it.
 """
 
 from __future__ import annotations
@@ -27,6 +35,7 @@ from arbol_installation.paths import build_registry
 
 from .driver_admission import (
     COMPONENTS,
+    MANIFEST_LIMIT,
     Authority,
     Object,
     Refusal,
@@ -77,6 +86,23 @@ def _custody(authority: Authority) -> Object:
                 "maintenance": os.path.lexists(authority.folder / "maintenance.json")}
 
 
+def _registered_provider(registry: Path, payload: Payload) -> str:
+    """The `arbol` Build that the registration group of this Driver Build lists."""
+    name = f"{payload.component}@{payload.build}"
+    wrapper = read(registry / payload.component / payload.build / "driver-registration.json", limit=MANIFEST_LIMIT)
+    digest = wrapper.get("registrationSha256")
+    if not isinstance(digest, str) or not valid_hash(digest):
+        raise Refusal(f"{name} has no valid registration record.")
+    group_file = registry / ".driver-qualification" / "registrations" / (digest + ".json")
+    rows = read(group_file, limit=MANIFEST_LIMIT).get("builds")
+    listed = [row.get("build") for row in rows if isinstance(row, dict) and row.get("component") == "arbol"] \
+        if isinstance(rows, list) else []
+    if (sha256(read_bytes(group_file, limit=MANIFEST_LIMIT)) != digest or len(listed) != 1
+            or not isinstance(listed[0], str)):
+        raise Refusal(f"{name} has no valid registration group.")
+    return listed[0]
+
+
 def replace_provider(registry: Path, session: str, action: str, candidate: Path) -> Object:
     home = Path(getpwuid(os.getuid()).pw_dir)
     if registry != build_registry(home) or not canonical_uuid(session) or action not in ("check", "apply"):
@@ -122,6 +148,13 @@ def replace_provider(registry: Path, session: str, action: str, candidate: Path)
             raise Refusal("The installed Driver promotion changed.")
         if int(candidate.name, 16) <= int(old_packages["arbol"].build, 16):
             raise Refusal(f"arbol@{candidate.name} is not newer than the installed provider Build.")
+        # Before anything is registered: a kept Driver Build would refuse every start under this provider.
+        for name in COMPONENTS:
+            listed = _registered_provider(registry, old_packages[name])
+            if listed != candidate.name:
+                raise Refusal(f"{name}@{old_packages[name].build} is registered with provider arbol@{listed} and starts "
+                              f"under no other provider (DRV-6.24). arbol@{candidate.name} cannot replace the provider "
+                              "alone. Nothing was changed.")
         if action == "check":
             return {"version": 1, "phase": "check", "session": session,
                     "installed": {name: payload.build for name, payload in old_packages.items()},
