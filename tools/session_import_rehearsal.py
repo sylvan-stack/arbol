@@ -5,7 +5,7 @@ and database directories ahead of this checkout on PYTHONPATH, then use
 `python -B -m tools.session_import_rehearsal --candidate ... --prior ...
 --inputs ...`. Inputs must be a private, prepared HOME under /private/tmp
 containing only the reader-approved files and a consistent SQLite copy for
-Codex and Mimo. The program never stages captures from a native HOME.
+Codex. The program never stages captures from a native HOME.
 """
 
 from __future__ import annotations
@@ -20,7 +20,6 @@ import subprocess
 import sys
 from collections import Counter
 from dataclasses import dataclass
-from datetime import UTC, datetime
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Any
@@ -30,9 +29,8 @@ from arbol_backend.model import Refused
 from arbol_import import command
 from arbol_import.mapping import JsonObject
 from arbol_import.readers.claude_code import _archive_name
-from arbol_import.readers.form import TOOLS, Session, Source, Tool
+from arbol_import.readers.form import TOOLS, Tool
 from arbol_import.readers.lines import open_input
-from arbol_import.readers.mimo import catalogue as mimo_catalogue
 from tools.backend_journeys import Bridge
 from tools.elma_bundle import verify
 from tools.session_import_drill import DrillError, owner_only
@@ -162,17 +160,6 @@ def _fingerprints(run: Qualification) -> Any:
     ''')
 
 
-def _probe(run: Qualification) -> str | None:
-    home = run.home / command._HOMES['mimo']
-    with TemporaryDirectory(dir=run.root, prefix='mimo-') as work:
-        with mimo_catalogue(Source(home, None, Path(work), datetime.now(UTC))) as sessions:
-            for entry in sessions:
-                item = entry.load()
-                if isinstance(item, Session) and item.kind == 'probe' and item.turns and not item.live:
-                    return item.native_id
-    return None
-
-
 def _cohort(run: Qualification, tool: Tool, *selection: str) -> dict[str, object]:
     args = (tool, *selection)
     before = _fingerprints(run)
@@ -270,15 +257,12 @@ def _rehearse(options: argparse.Namespace) -> dict[str, object]:
             run.upgrade(5, 'candidate')
             renderer = verify(run.candidate / 'ui' / 'elma', run.build)
             cohorts = {tool: _cohort(run, tool) for tool in TOOLS}
-            probe = _probe(run)
-            probe_result = _cohort(run, 'mimo', '--session', probe, '--include', 'probe') if probe is not None else None
             playback = asyncio.run(_playback(run))
-            complete = (playback and all(report['complete'] for report in cohorts.values())
-                        and probe_result is not None and bool(probe_result['complete']))
+            complete = playback and all(report['complete'] for report in cohorts.values())
             return {'complete': complete, 'build': run.build, 'source': run.commit, 'schema': _SCHEMA,
                     'rendererBuild': renderer['build'], 'designSource': renderer['designSystem']['commit'],
                     'bridgePlayback': playback,
-                    'privateRelease': run.releases['candidate'][1], 'harnesses': cohorts, 'mimoProbe': probe_result}
+                    'privateRelease': run.releases['candidate'][1], 'harnesses': cohorts}
         finally:
             if not run.cluster.stop():
                 raise DrillError('The rehearsal PostgreSQL server did not stop.')

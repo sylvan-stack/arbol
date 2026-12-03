@@ -33,7 +33,6 @@ WRITE = os.O_WRONLY | os.O_RDWR | os.O_CREAT | os.O_TRUNC | os.O_APPEND
 MUTATIONS = {"os.remove": 1, "os.rename": 2, "os.mkdir": 1, "os.rmdir": 1, "os.link": 2,
              "os.symlink": 2, "os.chmod": 1, "os.chown": 1, "os.utime": 1, "os.truncate": 1}
 CODEX_SHARED = {"state_5.sqlite", "state_5.sqlite-wal", "state_5.sqlite-shm", "session_index.jsonl"}
-MIMO_SHARED = {"mimocode.db", "mimocode.db-wal", "mimocode.db-shm"}
 type Stamp = tuple[int, int, int, int, int]
 type Fingerprint = tuple[Stamp, str]
 
@@ -128,9 +127,6 @@ class Ledger:
             case 'pi':
                 return pi_eligible(relative) and (dynamic or (root == 'sessions' and len(parts) == 3
                                                                and path.suffix == '.jsonl'))
-            case 'mimo':
-                return (len(parts) == 1 and leaf in MIMO_SHARED) or (
-                    len(parts) == 3 and parts[:2] == ('storage', 'session_diff') and path.suffix == '.json')
 
     def inventory(self) -> set[Path]:
         prefixes = {
@@ -138,7 +134,6 @@ class Ledger:
             'codex': ['sessions', 'archived_sessions', *sorted(CODEX_SHARED)],
             'kimi-code': ['sessions', 'locks/sessions'],
             'pi': ['sessions'],
-            'mimo': [*sorted(MIMO_SHARED), 'storage/session_diff'],
         }[self.tool]
         starts = [self.home / prefix for prefix in prefixes]
         if self.driver is not None:
