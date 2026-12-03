@@ -201,6 +201,24 @@ PYTHONPATH=src uv run --no-sync python database/migrate_schema.py \
   --snapshot-dir "$recovery/snapshot" --restore-receipt "$recovery/restore-attempt/restore.json"
 ```
 
+A migration that deletes rows declares them: its entry in `migrations.toml`
+carries the key `deletes`, one read-only query that returns a table name and
+a row count for every table it deletes from. Such a migration cannot be undone
+without the archive, so the tool applies it only with a confirmation of the
+counted rows. Read the rows first; this changes nothing:
+
+```bash
+PYTHONPATH=src uv run --no-sync python database/migrate_schema.py \
+  --database "$database" deletions --target-revision "$revision"
+```
+
+Each entry of `deletions` names a revision, the rows each table loses and a
+`confirmation`. Show the rows to the owner. After the owner confirms them, add
+`--confirm-deletions "$confirmation"` to the `upgrade` command, once for each
+deleting migration. `upgrade` counts the rows again in the migration's own
+transaction and answers `confirmation_required` when no confirmation was given
+or the counts no longer match the confirmed ones.
+
 For the initial reset, verify both independent receipts against the two confirmed sources, their separate
 release digests, and the same legacy session. Confirm the retained target
 again before clearing it. One receipt cannot serve both sources. Keep both

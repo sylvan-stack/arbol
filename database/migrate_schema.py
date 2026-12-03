@@ -180,6 +180,8 @@ class Migration:
     checksum: str
     compatibility_version: int
     statement: str = field(repr=False)
+    # One read-only query that returns (table, rows) for every table the migration deletes from.
+    deletes: str | None = field(default=None, repr=False)
 
     def ledger_row(self) -> LedgerRow:
         return self.revision, self.identity, self.checksum, self.compatibility_version
@@ -205,9 +207,12 @@ def load_manifest(path: Path = MANIFEST) -> Manifest:
         identities: set[str] = set()
         files: set[str] = set()
         for revision, entry in enumerate(entries, 1):
-            if not isinstance(entry, dict) or set(entry) != {
+            if not isinstance(entry, dict) or set(entry) - {"deletes"} != {
                 "revision", "predecessor", "id", "file", "sha256", "compatibility_version"
             }:
+                raise ValueError
+            deletes = entry.get("deletes")
+            if deletes is not None and (not isinstance(deletes, str) or not deletes.strip() or "\0" in deletes):
                 raise ValueError
             predecessor = entry["predecessor"]
             identity, filename, checksum = entry["id"], entry["file"], entry["sha256"]
@@ -237,7 +242,9 @@ def load_manifest(path: Path = MANIFEST) -> Manifest:
             payload = migration_file.read_bytes()
             if sha256(payload).hexdigest() != checksum or not payload.strip() or b"\0" in payload:
                 raise ValueError
-            migrations.append(Migration(revision, predecessor, identity, checksum, compatibility, payload.decode()))
+            migrations.append(
+                Migration(revision, predecessor, identity, checksum, compatibility, payload.decode(), deletes)
+            )
             identities.add(identity)
             files.add(filename)
         return Manifest(tuple(migrations), sha256(source).hexdigest())
@@ -338,6 +345,56 @@ def _execute_sql(connection: Database, migration: Migration) -> None:
     connection.execute(sql.SQL("DO LANGUAGE plpgsql {}").format(body))
 
 
+def _count_deletions(connection: Database, migration: Migration) -> dict[str, int]:
+    """Count the rows a deleting migration removes, in the caller's transaction."""
+    if migration.deletes is None:
+        raise Refusal("invalid", "The migration declares no deleted rows.")
+    try:
+        rows = connection.execute(migration.deletes.encode()).fetchall()
+    except psycopg.Error:
+        raise Refusal("invalid", f"Cannot count the rows that revision {migration.revision} deletes.") from None
+    counted: dict[str, int] = {}
+    for row in rows:
+        if (
+            len(row) != 2
+            or not isinstance(row[0], str)
+            or not re.fullmatch(r"[a-z][a-z0-9_]{0,62}", row[0])
+            or row[0] in counted
+            or type(row[1]) is not int
+            or row[1] < 0
+        ):
+            raise Refusal("invalid", f"The count of rows that revision {migration.revision} deletes is malformed.")
+        counted[row[0]] = row[1]
+    if not counted:
+        raise Refusal("invalid", f"The count of rows that revision {migration.revision} deletes is malformed.")
+    return counted
+
+
+def _confirmation(migration: Migration, counted: dict[str, int]) -> str:
+    """Bind one confirmation to this migration's SQL and to exactly these counts."""
+    subject = [migration.revision, migration.identity, migration.checksum, sorted(counted.items())]
+    return sha256(json.dumps(subject, separators=(",", ":")).encode("ascii")).hexdigest()
+
+
+def deletions(target: Target, manifest: Manifest, target_revision: int) -> dict[str, Any]:
+    """Report the rows each pending migration deletes, without changing data, schema or admission."""
+    with target.connect() as connection, connection.transaction():
+        connection.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+        prefix = read_prefix(connection, manifest)
+        _check_target(manifest, prefix, target_revision)
+        report = []
+        for migration in manifest.migrations[len(prefix):target_revision]:
+            if migration.deletes is not None:
+                counted = _count_deletions(connection, migration)
+                report.append({
+                    "revision": migration.revision,
+                    "migration": migration.identity,
+                    "rows": counted,
+                    "confirmation": _confirmation(migration, counted),
+                })
+    return {**_ready(prefix[-1]), "deletions": report}
+
+
 def _record(connection: Database, migration: Migration) -> None:
     connection.execute(
         """
@@ -378,12 +435,21 @@ def _check_target(manifest: Manifest, prefix: tuple[LedgerRow, ...], target_revi
         raise Refusal("invalid_input", "A schema upgrade cannot target an earlier revision.")
 
 
+def _unconfirmed(migration: Migration) -> str:
+    return (
+        f"Revision {migration.revision} deletes rows. Read them with the deletions action and pass "
+        "its confirmation to --confirm-deletions."
+    )
+
+
 def _apply_prefix(
     connection: Database,
     manifest: Manifest,
     prefix: tuple[LedgerRow, ...],
     target_revision: int,
     verify_pin: Callable[[], None],
+    *,
+    confirmed: frozenset[str] = frozenset(),
 ) -> dict[str, str | int]:
     """Apply SQL under the caller's migration lock and exclusive admission."""
     _check_target(manifest, prefix, target_revision)
@@ -394,6 +460,10 @@ def _apply_prefix(
                 connection.execute("SET TRANSACTION ISOLATION LEVEL READ COMMITTED READ WRITE")
                 if migration.predecessor != prefix[-1][0] or read_prefix(connection, manifest) != prefix:
                     raise Refusal("invalid", "The migration predecessor could not be verified.")
+                if migration.deletes is not None and (
+                    _confirmation(migration, _count_deletions(connection, migration)) not in confirmed
+                ):
+                    raise Refusal("confirmation_required", _unconfirmed(migration))
                 _execute_sql(connection, migration)
                 if read_prefix(connection, manifest) != prefix:
                     raise Refusal("invalid", "Migration SQL modified the installed ledger.")
@@ -421,6 +491,7 @@ class Upgrade:
     upgrade_release: str
     snapshot_dir: Path
     restore_receipt: Path
+    confirmed_deletions: frozenset[str] = frozenset()
 
 
 class RecoveryVerifier(Protocol):
@@ -479,6 +550,8 @@ def upgrade(
         raise Refusal("invalid_input", "An exclusive maintenance session ID is required.")
     if not CHECKSUM.fullmatch(request.prior_release) or not CHECKSUM.fullmatch(request.upgrade_release):
         raise Refusal("invalid_input", "Name both releases by their lowercase SHA-256 digests.")
+    if not all(CHECKSUM.fullmatch(value) for value in request.confirmed_deletions):
+        raise Refusal("invalid_input", "Name each confirmation as the deletions action printed it.")
     archive = import_module(".archive_volume", __package__) if __package__ else import_module("archive_volume")
     try:
         storage = archive.require_archive()
@@ -514,6 +587,11 @@ def upgrade(
         starting = pin[0] if pin else installed
         if not 1 <= starting <= installed or starting >= revision:
             raise Refusal("invalid", "The installed ledger does not match the fenced upgrade checkpoint.")
+        if not request.confirmed_deletions:
+            # Refuse before the checkpoint is recorded. Each count is verified again in its own transaction.
+            for migration in manifest.migrations[installed:revision]:
+                if migration.deletes is not None:
+                    raise Refusal("confirmation_required", _unconfirmed(migration))
 
         receipt_checksum = _receipt_digest(request.restore_receipt)
         expected = (starting, revision, request.prior_release, release_checksum, receipt_checksum)
@@ -558,7 +636,9 @@ def upgrade(
                 raise Refusal("invalid", "The original upgrade checkpoint could not be verified.")
 
         verify_pin()
-        return _apply_prefix(connection, manifest, prefix, revision, verify_pin)
+        return _apply_prefix(
+            connection, manifest, prefix, revision, verify_pin, confirmed=request.confirmed_deletions
+        )
 
 
 @contextmanager
@@ -608,8 +688,14 @@ def main() -> int:
     upgrade_action.add_argument("--upgrade-release", required=True, help="Upgrade release record SHA-256.")
     upgrade_action.add_argument("--snapshot-dir", type=Path, required=True)
     upgrade_action.add_argument("--restore-receipt", type=Path, required=True)
+    upgrade_action.add_argument(
+        "--confirm-deletions", action="append", default=[], metavar="CONFIRMATION",
+        help="The confirmation the deletions action printed for a migration that deletes rows.",
+    )
+    deletions_action = actions.add_parser("deletions", help="Report the rows the pending migrations delete.")
+    deletions_action.add_argument("--target-revision", type=int, required=True)
     args = parser.parse_args()
-    result: dict[str, str | int]
+    result: dict[str, Any]
     try:
         manifest = load_manifest()
         target = database_target(args.database, socket=args.socket, port=args.port, user=args.user)
@@ -617,6 +703,8 @@ def main() -> int:
             result = lookup(target, manifest)
         elif args.action == "initialize":
             result = initialize(target, manifest, authorized=args.authorize_empty)
+        elif args.action == "deletions":
+            result = deletions(target, manifest, args.target_revision)
         else:
             result = upgrade(
                 target,
@@ -628,6 +716,7 @@ def main() -> int:
                     args.upgrade_release,
                     args.snapshot_dir,
                     args.restore_receipt,
+                    frozenset(args.confirm_deletions),
                 ),
                 exclusive=_runtime_exclusive,
                 verify_recovery=_recovery_verifier,
