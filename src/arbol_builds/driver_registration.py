@@ -266,11 +266,12 @@ def _with_writers(action: Callable[[], dict[str, Payload]], registry: Path,
 
 def register_candidates(folders: list[Path], registry: Path, *,
                         installed: dict[str, Payload] | None = None, provider: bool = False) -> dict[str, Payload]:
-    """Register the five fresh packages or a subset of the already installed Drivers.
+    """Register the fresh packages of Arbol and every Driver, or a subset of the already installed Drivers.
 
-    ``provider`` lets the first deployment (DRV-6.28) register a newer Arbol
-    provider together with all four newer Drivers of the installed cohort, and
-    the provider replacement (DRV-6.30) register a newer provider alone.
+    ``provider`` lets the first deployment (DRV-6.28) and the provider
+    replacement (DRV-6.30) register a newer Arbol provider together with a
+    newer Build of every Driver, as one group. A provider is never registered
+    alone: a Driver Build starts only under the provider its own group lists.
     """
     home = Path.home()
     if registry != build_registry(home):
@@ -282,9 +283,8 @@ def register_candidates(folders: list[Path], registry: Path, *,
         if components != REGISTRATION_COMPONENTS:
             raise ValueError("Register exactly one stable candidate for Arbol and for each Driver.")
     elif provider:
-        if (components not in (REGISTRATION_COMPONENTS, ("arbol",))
-                or set(installed) != set(REGISTRATION_COMPONENTS)):
-            raise ValueError("Register one newer stable candidate for Arbol, alone or with each installed Driver.")
+        if components != REGISTRATION_COMPONENTS or set(installed) != set(REGISTRATION_COMPONENTS):
+            raise ValueError("Register one newer stable candidate for Arbol together with one for each Driver.")
     elif (not components or len(components) != len(set(components)) or not set(components).issubset(COMPONENTS)
           or set(installed) != set(REGISTRATION_COMPONENTS)):
         raise ValueError("Register one newer stable candidate for each selected installed Driver.")
@@ -341,11 +341,12 @@ def install_command(arguments: list[str], registry: Path) -> int:
         write_all(1, json_line(recover_guardians(registry, arguments[1],
                                                  pending_claude=arguments[0] == "recover-pending-claude")))
         return 0
-    if (len(arguments) == 4 and arguments[0] == "replace-provider" and canonical_uuid(arguments[1])
-            and arguments[2] in ("check", "apply")):
+    if (len(arguments) == 3 + len(REGISTRATION_COMPONENTS) and arguments[0] == "replace-provider"
+            and canonical_uuid(arguments[1]) and arguments[2] in ("check", "apply")):
         from .driver_provider_replacement import replace_provider
 
-        write_all(1, json_line(replace_provider(registry, arguments[1], arguments[2], Path(arguments[3]))))
+        result = replace_provider(registry, arguments[1], arguments[2], [Path(argument) for argument in arguments[3:]])
+        write_all(1, json_line(result))
         return 0
     if len(arguments) >= 2 and arguments[0] == "replace" and canonical_uuid(arguments[1]):
         from .driver_replacement import replace_installed
@@ -361,7 +362,8 @@ def install_command(arguments: list[str], registry: Path) -> int:
                          "driver-install recover-guardians <UUID>, driver-install recover-pending-claude <UUID>, or "
                          "driver-install recover-interrupted-main <UUID> <claude|codex> <check|apply>, or "
                          "driver-install recover-custody <UUID> check|apply, or "
-                         "driver-install replace-provider <UUID> check|apply <arbol stable candidate folder>, or "
+                         "driver-install replace-provider <UUID> check|apply <one stable candidate folder of Arbol and "
+                         "of each Driver>, or "
                          "driver-install first-deployment <UUID> check|apply <one stable candidate folder of Arbol and "
                          "of each Driver>.")
     payloads = register_candidates([Path(argument) for argument in arguments[2:]], registry)

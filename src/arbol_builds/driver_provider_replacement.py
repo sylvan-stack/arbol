@@ -1,27 +1,37 @@
-"""Replace the installed provider under the four installed Drivers (DRV-6.30).
+"""Install a provider together with a new Build of every Driver, as one registered group (DRV-6.30).
 
-The gate names one sealed provider and every launcher is generated for it, so
-in-place replacement of Driver Builds (DRV-6.24) cannot deliver a provider
-correction, and the first deployment (DRV-6.28) runs once. The installed
-``arbol-builds`` tool, made from the exact source commit of the stable
-``arbol`` candidate, runs:
+The gate names one sealed provider and every launcher is generated for it. A
+Driver Build starts only under the provider that its own registration group
+lists (DRV-6.24), and the group of a registered Build never changes. A
+provider is therefore installed only together with Driver Builds registered
+with it. The installed ``arbol-builds`` tool, made from the exact source
+commit of the stable ``arbol`` candidate, runs:
 
-``arbol-builds driver-install replace-provider <UUID> check|apply <arbol stable candidate folder>``
+``arbol-builds driver-install replace-provider <UUID> check|apply <stable candidate folders>``
 
-It requires a completed layout-2 installation with resolved custody and
-terminates no process. Under the exclusive Build-use guards, the four control
-mutexes and the four exclusive admission leases it archives the remaining
-terminal custody, publishes the new gate, launchers, acceptances and epochs
-together, and reopens. The four Driver Builds, their state directories and
-native provider files stay in place.
+with one stable candidate folder of ``arbol`` and one of each Driver in this
+tool's list. It requires a completed layout-2 installation with resolved
+custody and terminates no process. It registers the candidates as one group
+and verifies, before anything is published, that the group of each new Driver
+Build lists the new provider. Under the exclusive Build-use guards of the
+installed Driver Builds, the control mutexes and the exclusive admission
+leases it archives the remaining terminal custody, publishes the new gate,
+launchers, acceptances and epochs together, and reopens. The state
+directories and native provider files of the installed Drivers stay in place.
 
-The command refuses today. A Driver Build starts only under the provider that
-its own registration group lists (DRV-6.24), and the group of a registered
-Build never changes. On 3 December 2026 the command published a provider the
-installed Driver Builds were not registered with: every Driver start was
-refused and left a custody-loss taint. ``_registered_provider`` now stops the
-command before anything is registered or published. Installing a provider
-needs Driver Builds registered together with it.
+A Driver that the installed record names and this tool's list does not is
+retired in the same installation (DRV-7.13). Its guards are held with the
+others and its custody must be resolved. Its control is closed and stays
+closed, its terminal custody is archived, its state directory is moved out of
+the cohort's state root, and its launcher is removed after its bytes are
+compared with the installed record. The new gate, installation record,
+promotion and registration group do not name it. No name of a retired Driver
+is written here; the installed record supplies it.
+
+On 3 December 2026 the command took the provider candidate alone and
+published a provider the installed Driver Builds were not registered with:
+every Driver start was refused and left a custody-loss taint. No command puts
+a previous cohort back.
 """
 
 from __future__ import annotations
@@ -31,7 +41,7 @@ from contextlib import ExitStack
 from pathlib import Path
 from pwd import getpwuid
 
-from arbol_installation.paths import build_registry
+from arbol_installation.paths import build_registry, installation_root, launcher_directory
 
 from .driver_admission import (
     COMPONENTS,
@@ -42,24 +52,29 @@ from .driver_admission import (
     archive_terminal,
     canonical,
     canonical_uuid,
+    cohort_members,
     deployment_mutex,
     fields,
     fresh_install,
-    physical,
+    installed_cohort,
+    member_names,
     private_directory,
     publish,
     read,
     read_bytes,
     reconcile,
     sha256,
+    sync_directory,
     valid_hash,
 )
-from .driver_first_deployment import _installed_tool, _plan, publish_cohort
+from .driver_first_deployment import _candidate_folders, _installed_tool, _plan, publish_cohort
+from .driver_initial_install import _directory_identity
 from .driver_payload import Payload, pin_payloads, registered, verify_acceptance, verify_gate
-from .driver_registration import register_candidates
+from .driver_registration import REGISTRATION_COMPONENTS, register_candidates
 from .driver_replacement import RECEIPT_LIMIT, _bound_packages, _normal, _preflight, _promotion, _promotion_path
 from .driver_state import _immutable, _use_current
 from .launcher import BUILD_PATTERN, open_use_guard
+from .service import driver_route_bytes, publish_driver_route
 
 KIND = "driver-provider-replacement"
 
@@ -103,83 +118,149 @@ def _registered_provider(registry: Path, payload: Payload) -> str:
     return listed[0]
 
 
-def replace_provider(registry: Path, session: str, action: str, candidate: Path) -> Object:
+def _one_group(registry: Path, packages: dict[str, Payload]) -> None:
+    """The Driver's own rule (DRV-6.24), checked before anything is published: the registration group of every
+    Driver Build lists the provider it is installed with."""
+    provider = packages["arbol"].build
+    for name in COMPONENTS:
+        listed = _registered_provider(registry, packages[name])
+        if listed != provider:
+            raise Refusal(f"{name}@{packages[name].build} is registered with provider arbol@{listed} and starts "
+                          f"under no other provider (DRV-6.24). It cannot be installed with arbol@{provider}. "
+                          "Nothing was published.")
+
+
+def _set_aside_state(home: Path, install: Object, row: Object) -> None:
+    """Move a retired Driver's state directory out of the cohort's state root, which holds exactly the cohort's
+    directories, to `driver-state/<session>.retired/<name>`. It is one rename; a repeated run finds it done."""
+    name = row["component"]
+    root = installation_root(home) / "driver-state"
+    short = name.removeprefix("arbol-").removesuffix("-driver")
+    source = root / install["session"] / short
+    kept = root / (install["session"] + ".retired") / short
+    if row["stateDirectory"] != str(source):
+        raise Refusal(f"{name} state directory differs from the installed record.")
+    if os.path.lexists(source):
+        if os.path.lexists(kept) or _directory_identity(source) != row["stateDirectoryIdentity"]:
+            raise Refusal(f"{name} state directory differs from the installed record.")
+        private_directory(kept.parent, create=True)
+        os.rename(source, kept)
+        sync_directory(kept.parent)
+        sync_directory(source.parent)
+    elif not os.path.lexists(kept) or _directory_identity(kept) != row["stateDirectoryIdentity"]:
+        raise Refusal(f"{name} state directory is neither in the cohort's state root nor set aside.")
+
+
+def _remove_launcher(home: Path, row: Object) -> None:
+    """Remove a retired Driver's launcher when its bytes are the ones the installed record names."""
+    name = row["component"]
+    route = launcher_directory(home) / name
+    if row["launcher"] != str(route):
+        raise Refusal(f"{name} launcher differs from the installed record.")
+    existing = driver_route_bytes(route)
+    if existing is None:
+        return
+    if sha256(existing[0]) != row["launcherSha256"]:
+        raise Refusal(f"{name} launcher changed outside this installation.")
+    publish_driver_route(route, existing, None)
+
+
+def replace_provider(registry: Path, session: str, action: str, folders: list[Path]) -> Object:
     home = Path(getpwuid(os.getuid()).pw_dir)
     if registry != build_registry(home) or not canonical_uuid(session) or action not in ("check", "apply"):
         raise Refusal("Provider replacement requires the canonical stable registry and a session UUID.")
-    candidate = physical(candidate)
-    if candidate.parent.name != "arbol" or BUILD_PATTERN.fullmatch(candidate.name) is None:
-        raise Refusal("Name the stable candidate folder of the arbol provider.")
-    _installed_tool(candidate)
-    authorities = [Authority(registry, component) for component in COMPONENTS]
-    shared = authorities[0].shared
+    named = _candidate_folders(folders)
+    _installed_tool(named["arbol"])
+    shared = private_directory(registry / ".driver-qualification")
     folder = shared / "provider-replacements"
-    receipt_file = folder / (session + ".json")
-    evidence = folder / session
     with deployment_mutex(registry):
-        install_raw = read_bytes(shared / "fresh-install.json", limit=RECEIPT_LIMIT)
-        current = fresh_install(registry)
-        if (current is None or current["registrySha256"] != sha256(canonical(authorities[0].identity))
-                or os.path.lexists(shared / "deployment.json")
-                or os.path.lexists(shared / "fresh-preparation.json")):
-            raise Refusal("Provider replacement requires a verified layout-2 installation with no other deployment.")
         receipt = None
         if os.path.lexists(folder):
             private_directory(folder)
             try:
-                receipt = read(receipt_file, limit=RECEIPT_LIMIT)
+                receipt = read(folder / (session + ".json"), limit=RECEIPT_LIMIT)
             except FileNotFoundError:
                 receipt = None
-        if receipt is not None:
-            _validate_receipt(receipt, session)
-            if receipt["provider"]["build"] != candidate.name:
-                raise Refusal("A different arbol candidate owns this provider replacement.")
-            return _resume(registry, home, receipt, current, authorities, action)
+        try:
+            if receipt is not None:
+                _validate_receipt(receipt, session)
+                recorded = receipt["installed"]
+            else:
+                recorded = read(shared / "fresh-install.json", limit=RECEIPT_LIMIT)
+        except FileNotFoundError:
+            raise Refusal("Provider replacement requires a verified layout-2 installation.") from None
+        # The installed record names the cohort, also a member that this tool's list no longer holds.
+        with installed_cohort(member_names(recorded.get("components"))):
+            return _replace(registry, home, session, action, named, receipt)
 
-        if current["phase"] != "complete":
-            raise Refusal("A different Driver installation or maintenance window is active.")
-        gate = verify_gate(registry)
-        if current["gateSha256"] != gate.digest:
-            raise Refusal("The installed gate differs from the installation record.")
-        old_packages = _bound_packages(registry, home, current, gate)
-        old_promotion = canonical(_promotion(registry, current, old_packages))
-        if (sha256(old_promotion) != current["promotionSha256"]
-                or read_bytes(_promotion_path(shared, current), limit=RECEIPT_LIMIT) != old_promotion):
-            raise Refusal("The installed Driver promotion changed.")
-        if int(candidate.name, 16) <= int(old_packages["arbol"].build, 16):
-            raise Refusal(f"arbol@{candidate.name} is not newer than the installed provider Build.")
-        # Before anything is registered: a kept Driver Build would refuse every start under this provider.
-        for name in COMPONENTS:
-            listed = _registered_provider(registry, old_packages[name])
-            if listed != candidate.name:
-                raise Refusal(f"{name}@{old_packages[name].build} is registered with provider arbol@{listed} and starts "
-                              f"under no other provider (DRV-6.24). arbol@{candidate.name} cannot replace the provider "
-                              "alone. Nothing was changed.")
-        if action == "check":
-            return {"version": 1, "phase": "check", "session": session,
-                    "installed": {name: payload.build for name, payload in old_packages.items()},
-                    "candidate": candidate.name,
-                    "custody": {authority.component: _custody(authority) for authority in authorities}}
-        for authority, row in zip(authorities, current["components"], strict=True):
-            _preflight(authority, _normal(row))
 
-        # Registration publishes only an immutable numbered Build; nothing selects it yet.
-        updated = register_candidates([candidate], registry, installed=old_packages, provider=True)
-        packages = {**old_packages, "arbol": updated["arbol"]}
-        gate_raw, after, promotion_raw, _ = _plan(registry, home, current, packages)
-        private_directory(folder, create=True)
-        private_directory(evidence, create=True)
-        _immutable(evidence / "installed.json", install_raw, limit=RECEIPT_LIMIT)
-        _immutable(evidence / "gate.json", read_bytes(shared / "gate.json"))
-        _immutable(evidence / "promotion.json", promotion_raw, limit=RECEIPT_LIMIT)
-        _immutable(evidence / "new-gate.json", gate_raw)
-        receipt = {"version": 1, "kind": KIND, "session": session,
-                   "provider": {"build": packages["arbol"].build, "payloadSha256": packages["arbol"].digest},
-                   "installed": current, "installedSha256": sha256(install_raw), "gateSha256": sha256(gate_raw),
-                   "after": after, "promotionSha256": after["promotionSha256"]}
-        _validate_receipt(receipt, session)
-        _immutable(receipt_file, canonical(receipt), limit=RECEIPT_LIMIT)
+def _replace(registry: Path, home: Path, session: str, action: str, named: dict[str, Path],
+             receipt: Object | None) -> Object:
+    members = cohort_members()
+    authorities = [Authority(registry, name) for name in members]
+    shared = authorities[0].shared
+    folder = shared / "provider-replacements"
+    receipt_file = folder / (session + ".json")
+    evidence = folder / session
+    try:
+        install_raw = read_bytes(shared / "fresh-install.json", limit=RECEIPT_LIMIT)
+    except FileNotFoundError:
+        raise Refusal("Provider replacement requires a verified layout-2 installation.") from None
+    current = fresh_install(registry)
+    if (current is None or current["registrySha256"] != sha256(canonical(authorities[0].identity))
+            or os.path.lexists(shared / "deployment.json")
+            or os.path.lexists(shared / "fresh-preparation.json")):
+        raise Refusal("Provider replacement requires a verified layout-2 installation with no other deployment.")
+    if receipt is not None:
+        rows = receipt["after"].get("components")
+        if (not isinstance(rows, list)
+                or [row.get("component") if isinstance(row, dict) else None for row in rows] != list(COMPONENTS)
+                or receipt["provider"]["build"] != named["arbol"].name
+                or any(row.get("build") != named[row["component"]].name for row in rows)):
+            raise Refusal("Other candidates own this provider replacement.")
         return _resume(registry, home, receipt, current, authorities, action)
+
+    if current["phase"] != "complete":
+        raise Refusal("A different Driver installation or maintenance window is active.")
+    gate = verify_gate(registry)
+    if current["gateSha256"] != gate.digest:
+        raise Refusal("The installed gate differs from the installation record.")
+    old_packages = _bound_packages(registry, home, current, gate)
+    old_promotion = canonical(_promotion(registry, current, old_packages))
+    if (sha256(old_promotion) != current["promotionSha256"]
+            or read_bytes(_promotion_path(shared, current), limit=RECEIPT_LIMIT) != old_promotion):
+        raise Refusal("The installed Driver promotion changed.")
+    for name in REGISTRATION_COMPONENTS:
+        if int(named[name].name, 16) <= int(old_packages[name].build, 16):
+            raise Refusal(f"{name}@{named[name].name} is not newer than the installed Build.")
+    if action == "check":
+        return {"version": 1, "phase": "check", "session": session,
+                "installed": {name: payload.build for name, payload in old_packages.items()},
+                "candidates": {name: named[name].name for name in REGISTRATION_COMPONENTS},
+                "retired": [name for name in members if name not in COMPONENTS],
+                "custody": {authority.component: _custody(authority) for authority in authorities}}
+    for authority, row in zip(authorities, current["components"], strict=True):
+        _preflight(authority, _normal(row))
+
+    # Registration publishes only immutable numbered Builds, as one group; nothing selects them yet.
+    packages = register_candidates([named[name] for name in REGISTRATION_COMPONENTS], registry,
+                                   installed={name: old_packages[name] for name in REGISTRATION_COMPONENTS},
+                                   provider=True)
+    _one_group(registry, packages)
+    gate_raw, after, promotion_raw, _ = _plan(registry, home, current, packages)
+    private_directory(folder, create=True)
+    private_directory(evidence, create=True)
+    _immutable(evidence / "installed.json", install_raw, limit=RECEIPT_LIMIT)
+    _immutable(evidence / "gate.json", read_bytes(shared / "gate.json"))
+    _immutable(evidence / "promotion.json", promotion_raw, limit=RECEIPT_LIMIT)
+    _immutable(evidence / "new-gate.json", gate_raw)
+    receipt = {"version": 1, "kind": KIND, "session": session,
+               "provider": {"build": packages["arbol"].build, "payloadSha256": packages["arbol"].digest},
+               "installed": current, "installedSha256": sha256(install_raw), "gateSha256": sha256(gate_raw),
+               "after": after, "promotionSha256": after["promotionSha256"]}
+    _validate_receipt(receipt, session)
+    _immutable(receipt_file, canonical(receipt), limit=RECEIPT_LIMIT)
+    return _resume(registry, home, receipt, current, authorities, action)
 
 
 def _resume(registry: Path, home: Path, receipt: Object, current: Object, authorities: list[Authority],
@@ -208,23 +289,32 @@ def _resume(registry: Path, home: Path, receipt: Object, current: Object, author
     packages: dict[str, Payload] = {"arbol": registered(registry, "arbol", receipt["provider"]["build"])}
     if packages["arbol"].digest != receipt["provider"]["payloadSha256"]:
         raise Refusal("The registered arbol candidate differs from the recorded provider.")
-    for old, new in zip(before["components"], after["components"], strict=True):
-        payload = registered(registry, old["component"], old["build"])
-        if (payload.digest != old["payloadSha256"]
-                or any(new[key] != old[key] for key in ("component", "build", "payloadSha256", "stateDirectory"))):
-            raise Refusal(f"{old['component']} differs from the Build this provider replacement keeps.")
-        packages[old["component"]] = payload
+    installed = {row["component"]: row for row in before["components"]}
+    new_rows = {row["component"]: row for row in after["components"]}
+    if list(new_rows) != list(COMPONENTS):
+        raise Refusal("The provider replacement receipt does not install this tool's Drivers.")
+    for name, new in new_rows.items():
+        old = installed.get(name)
+        payload = registered(registry, name, new["build"])
+        if (old is None or payload.digest != new["payloadSha256"]
+                or any(new[key] != old[key] for key in ("stateDirectory", "stateDirectoryIdentity"))):
+            raise Refusal(f"{name} differs from the Build this provider replacement installs.")
+        packages[name] = payload
+    _one_group(registry, packages)
     recomputed_gate, _, recomputed_promotion, sources = _plan(registry, home, before, packages)
     if recomputed_gate != gate_raw or recomputed_promotion != promotion_raw:
-        raise Refusal("The candidate provider no longer produces the recorded gate and promotion.")
+        raise Refusal("The candidates no longer produce the recorded gate and promotion.")
     if action == "check":
         return {"version": 1, "phase": "complete" if current == after else "recorded", "session": session,
                 "provider": receipt["provider"]}
+    kept = [authority for authority in authorities if authority.component in COMPONENTS]
+    # A member of the installed record that this tool's list does not name (DRV-7.13).
+    retired = [row for row in before["components"] if row["component"] not in COMPONENTS]
 
     with ExitStack() as locks:
-        # Only the candidate provider is pinned. The kept Driver Builds are held exclusively below, and a shared
-        # pin of the same guard in this process would refuse that.
-        locks.enter_context(pin_payloads(registry, [packages["arbol"]]))
+        # The candidate Builds are pinned. The installed Driver Builds are other Builds and are held exclusively
+        # below, so this process takes no shared pin of a guard that it also holds exclusively.
+        locks.enter_context(pin_payloads(registry, [packages[name] for name in REGISTRATION_COMPONENTS]))
         for authority, row in zip(authorities, before["components"], strict=True):
             try:
                 descriptor = open_use_guard(str(registry), authority.component, row["build"], exclusive=True)
@@ -250,27 +340,27 @@ def _resume(registry: Path, home: Path, receipt: Object, current: Object, author
                 raise Refusal("The completed provider replacement receipt changed.")
             if verify_gate(registry).digest != receipt["gateSha256"]:
                 raise Refusal("The installed gate differs from the provider replacement.")
-            for authority, row in zip(authorities, after["components"], strict=True):
-                if authority.read("control") != _normal(row):
+            for authority in kept:
+                if authority.read("control") != _normal(new_rows[authority.component]):
                     raise Refusal(f"{authority.component} left its normal admission after the provider replacement.")
                 verify_acceptance(authority, packages[authority.component])
             return {**finished, "phase": "complete"}
 
         if current == before:
-            bound = _bound_packages(registry, home, before, verify_gate(registry))
-            if any(bound[name] != packages[name] for name in COMPONENTS):
-                raise Refusal("The installed Driver packages changed before closing admission.")
+            # Every installed package, launcher and state directory is still the one the record names.
+            _bound_packages(registry, home, before, verify_gate(registry))
             for authority, row in zip(authorities, before["components"], strict=True):
                 _preflight(authority, _normal(row))
                 # Resolved custody is the whole precondition: nothing is terminated and no taint is cleared.
                 if not reconcile(authority, persist_unknown=False).resolved:
                     raise Refusal(f"{authority.component} has unresolved Driver custody. Nothing was changed.")
             publish(shared / "fresh-install.json", fence)
-        for authority, lease, old, new in zip(authorities, leases, before["components"], after["components"],
-                                               strict=True):
+        for authority, lease, old in zip(authorities, leases, before["components"], strict=True):
             control = authority.read("control")
+            # A retired member has no new row: its control is closed here and never reopened.
+            new = new_rows.get(authority.component)
             draining = {**_normal(old), "phase": "draining", "session": session}
-            if control == _normal(new):
+            if new is not None and control == _normal(new):
                 continue
             if control == _normal(old):
                 authority.write("control", draining)
@@ -280,8 +370,12 @@ def _resume(registry: Path, home: Path, receipt: Object, current: Object, author
                     or any(next(private_directory(authority.folder / name).iterdir(), None) is not None
                            for name in ("writers", "handoffs"))):
                 archive_terminal(authority, lease)
-        publish_cohort(registry, home, authorities, before, after, packages, sources, promotion_raw,
+        for row in retired:
+            _set_aside_state(home, before, row)
+        publish_cohort(registry, home, kept, before, after, packages, sources, promotion_raw,
                        old_gate_raw, gate_raw)
+        for row in retired:
+            _remove_launcher(home, row)
         _immutable(complete_file, canonical(finished))
         publish(shared / "fresh-install.json", after)
         return {**finished, "phase": "complete"}
