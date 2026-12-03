@@ -1,6 +1,9 @@
 # Append immutable migrations; never edit a published entry or SQL file.
 # predecessor = 0 denotes the empty database. An additive migration preserves
 # compatibility_version; a breaking migration advances it by one.
+# A migration that deletes rows carries `deletes`: one read-only query that
+# returns (table, rows) for every table it deletes from. migrate_schema.py
+# reports those rows and applies the migration only with their confirmation.
 format = 1
 
 [[migrations]]
@@ -58,3 +61,32 @@ id = "seqoya-existing-browser-profiles"
 file = "007-existing-browser-profiles.sql"
 sha256 = "9ebb6833a6902d659b2e80d2b8fd211d55a22b01fbe7eb95d4f947307cfaa338"
 compatibility_version = 1
+
+[[migrations]]
+revision = 8
+predecessor = 7
+id = "mimo-retirement"
+file = "008-mimo-retirement.sql"
+sha256 = "611be3402a98c11dbf58e0c12bfcca0d93fa46a51e952e6720ca3b8c9027563f"
+compatibility_version = 1
+deletes = """
+WITH imported AS (SELECT chat_id FROM public.chat_imports WHERE tool = 'mimo'),
+     gone AS (SELECT id FROM public.exchanges WHERE chat_id IN (SELECT chat_id FROM imported))
+SELECT 'chat_imports', count(*) FROM imported
+UNION ALL SELECT 'exchange_imports', count(*) FROM public.exchange_imports WHERE chat_id IN (SELECT chat_id FROM imported)
+UNION ALL SELECT 'chats', count(*) FROM public.chats WHERE id IN (SELECT chat_id FROM imported)
+UNION ALL SELECT 'exchanges', count(*) FROM gone
+UNION ALL SELECT 'messages', count(*) FROM public.messages WHERE exchange_id IN (SELECT id FROM gone)
+UNION ALL SELECT 'tool_calls', count(*) FROM public.tool_calls WHERE exchange_id IN (SELECT id FROM gone)
+UNION ALL SELECT 'runs', count(*) FROM public.runs WHERE exchange_id IN (SELECT id FROM gone)
+UNION ALL SELECT 'exchange_notes', count(*) FROM public.exchange_notes WHERE exchange_id IN (SELECT id FROM gone)
+UNION ALL SELECT 'exchange_phase_details', count(*) FROM public.exchange_phase_details WHERE exchange_id IN (SELECT id FROM gone)
+UNION ALL SELECT 'drafts', count(*) FROM public.drafts WHERE chat_id IN (SELECT chat_id FROM imported)
+UNION ALL SELECT 'chat_settings', count(*) FROM public.chat_settings WHERE chat_id IN (SELECT chat_id FROM imported)
+UNION ALL SELECT 'chat_marks', count(*) FROM public.chat_marks WHERE chat_id IN (SELECT chat_id FROM imported)
+UNION ALL SELECT 'vigor_results', count(*) FROM public.vigor_results WHERE driver = 'mimo'
+UNION ALL SELECT 'vigor_reports', count(*) FROM public.vigor_reports WHERE driver = 'mimo'
+UNION ALL SELECT 'seqoya_subscription_proofs', count(*) FROM public.seqoya_subscription_proofs WHERE driver = 'mimo'
+UNION ALL SELECT 'seqoya_browser_bindings', count(*) FROM public.seqoya_browser_bindings WHERE driver = 'mimo'
+UNION ALL SELECT 'seqoya_subscriptions', count(*) FROM public.seqoya_subscriptions WHERE driver = 'mimo'
+"""
