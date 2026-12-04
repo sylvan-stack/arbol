@@ -5,15 +5,18 @@ from __future__ import annotations
 import json
 import os
 import re
+import socket
 import stat
+import sys
 from collections.abc import Callable, Iterator
 from contextlib import closing
 from http.client import HTTPConnection
 from http.cookies import SimpleCookie
 from pathlib import Path
+from typing import Any
 from urllib.parse import urlencode
 
-from .bridge import Params
+Params = dict[str, Any]
 
 # Only these account-wide windows have an equivalent on the Subscription page.
 WINDOWS = {"claude": {"five_hour": 300, "seven_day": 10_080}, "codex": {"weekly": 10_080, "primary": 300}}
@@ -121,3 +124,32 @@ def window_metrics(get: Callable[[str], Params], index: str, driver: str, window
     if not all(type(v) is int and 0 <= v < 2**53 for v in counts.values()):
         return None
     return dict(counts, minutes=minutes, observedAt=observed, resetsAt=reset, usedPercent=used, measuredAt=as_of)
+
+def read_app_windows(backend: Path) -> list[Params]:
+    """The native app can request the public catalogue from earlier installed backends."""
+    for directory in (backend.parent.parent, backend.parent):
+        info = directory.lstat()
+        if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
+            raise ValueError("Invalid installation directory")
+    info = backend.lstat()
+    if not stat.S_ISSOCK(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
+        raise ValueError("Invalid installation socket")
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as connection:
+        connection.settimeout(12)
+        connection.connect(str(backend))
+        with connection.makefile("rb") as stream:
+            hello = json.loads(stream.readline(65536))
+            if hello.get("type") != "hello" or hello.get("bridge") != 2:
+                raise ValueError("Invalid installation greeting")
+            connection.sendall(b'{"type":"call","id":"usage","method":"accounts.list","params":{}}\n')
+            reply = json.loads(stream.readline(1024 * 1024))
+            if reply.get("type") != "reply" or reply.get("id") != "usage" or "result" not in reply:
+                raise ValueError("Account catalogue unavailable")
+    return ProxyUsage(Path.home()).read(reply["result"])
+
+
+if __name__ == "__main__":
+    try:
+        print(json.dumps({"windows": read_app_windows(Path(sys.argv[1]))}, allow_nan=False))
+    except (OSError, ValueError, KeyError, TypeError):
+        sys.exit("Could not read local subscription usage.")

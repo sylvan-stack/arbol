@@ -166,7 +166,12 @@
       const requestedOn = connection;
       proxyRequest = requestedOn;
       try {
-        const { windows } = await bridge.call<{ windows: ProxyWindow[] }>('accounts.proxyUsage');
+        const { windows } = await bridge.call<{ windows: ProxyWindow[] }>('accounts.proxyUsage').catch(async error => {
+          if (!(error instanceof Refusal) || error.detail.code !== 'unknown_method') throw error;
+          const reply = await app.call('app.readProxyUsage');
+          if (!Array.isArray(reply.windows)) throw new Error('Invalid proxy metrics.');
+          return { windows: reply.windows as ProxyWindow[] };
+        });
         if (isCurrent(requestedOn)) {
           proxyWindows = windows;
           proxyError = undefined;
