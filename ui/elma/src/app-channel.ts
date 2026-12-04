@@ -3,7 +3,7 @@ import { Refusal, type Fields } from './bridge';
 import type { WorkspaceTrunkSelector } from '../design-system/src/types';
 
 type TrunkMethod = 'app.currentTrunk' | 'app.listTrunks' | 'app.selectTrunk';
-type AppMethod = 'app.pickFolder' | 'app.openLink' | 'app.openChatInElma' | 'app.openSubscriptionUsage' | 'app.renameSubscription' | 'app.takeOpen' | 'app.readProxyUsage' | 'app.readVigor' | 'app.refreshSubscriptionDashboards' | TrunkMethod;
+type AppMethod = 'app.pickFolder' | 'app.openLink' | 'app.openChatInElma' | 'app.openSubscriptionUsage' | 'app.renameSubscription' | 'app.takeOpen' | 'app.readSeqoyaFlags' | 'app.readProxyUsage' | 'app.readVigor' | 'app.refreshSubscriptionDashboards' | TrunkMethod;
 
 export function isTrunkCode(value: unknown): value is string {
  return typeof value === 'string' && /^[a-z][a-z0-9]{0,31}$/.test(value)
@@ -68,6 +68,7 @@ export class AppChannel {
   if(method==='app.pickFolder'){const value=window.prompt('Folder',typeof params.start==='string'?params.start:'');return Promise.resolve({folder:value?.trim()||null});}
   if(method==='app.renameSubscription')return Promise.reject(new Refusal({code:'unknown_method',message:'Editing subscription names requires the native App.'}));
   if(method==='app.openSubscriptionUsage')return Promise.reject(new Refusal({code:'unknown_method',message:'Subscription browser profiles require the native App.'}));
+  if(method==='app.readSeqoyaFlags')return Promise.resolve({seqoya_subscriptions_routing:false});
   if(method==='app.readProxyUsage')return Promise.reject(new Refusal({code:'unknown_method',message:'Proxy usage requires the native Seqoya app.'}));
   if(method==='app.readVigor')return Promise.reject(new Refusal({code:'unknown_method',message:'Vigor requires the native App.'}));
   if(method==='app.refreshSubscriptionDashboards')return Promise.reject(new Refusal({code:'unknown_method',message:'Browser usage refresh requires the native App.'}));

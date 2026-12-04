@@ -20,8 +20,8 @@
     "src/entities.ts": "aa4c26a6dee84c05c8bf3fd0a6f7b498a3142d827ca7f582dad79f13893cd951",
     "src/json.ts": "9101532d0ae7e1c0ed89b6eaf3bbe00b7c1727b5946e7429fe5d24a34ad75396",
     "src/markdown.ts": "3879de5cdf3bb5c48a2f29639e3237a41d700d487f88571181a908b27c2d1e0e",
-    "src/pages/IntelligenceProviders.svelte": "1e74ad79967695b76c7e1d038e417d4f955f82072d51378c61176f36a0a977db",
-    "src/pages/SeqoyaLab.svelte": "be78371e552fb60a6f0a8be9bb8a5b822fc8db8d764e30ac4fad783d377ca67e",
+    "src/pages/IntelligenceProviders.svelte": "61908dd10fa2219c69f4c2f05cb6c77a118b1782501b015ab22a04b8d201f3b1",
+    "src/pages/SeqoyaLab.svelte": "67bdf14023ed93155025689f629a8dc3c382da64a048f7aa7040c90b5d947244",
     "src/pages/WilloStation.svelte": "a98cdb64891b07be6d74c55ddcab273ba6a753555b4faba52f456a922b6ca2c1",
     "src/patterns/CommandPalette.svelte": "a48722ad4b2fb3ac7e96773ffe99a5899e6f37688ac4d7f9fee33f7c9356e149",
     "src/patterns/ConfirmAction.svelte": "105af94d18ae735133ce670385c390eb235f57c7822f1927b60823cb344f380b",
@@ -66,5 +66,9 @@
     "src/styles/tokens.css": "99f1089102c8180f3ec57cb0d5b0ca41ba4635879f23c060a0a35b683ce5f0a3",
     "src/themes.ts": "a70ddf61fe59497f2525198f521c8234ed8e9f627a63d15442cd2c3f9b938589",
     "src/types.ts": "f5ae058af622249080d52ac7db5659ce6831830cf5ca5ae7d437262ef698e66c"
+  },
+  "sourceCommits": {
+    "src/pages/IntelligenceProviders.svelte": "ea3a82230a35578adcc93221280b5dc02bd02a6d",
+    "src/pages/SeqoyaLab.svelte": "ea3a82230a35578adcc93221280b5dc02bd02a6d"
   }
 }
