@@ -1,15 +1,16 @@
 #!/usr/bin/env python3
 """Build a native Arbol Flags bundle and publish it through the installation launchers."""
 
-import hashlib
+import ctypes
 import os
 from pathlib import Path
 import plistlib
+import shutil
 import subprocess
 import tempfile
 
 SOURCE = Path(__file__).resolve().parent
-VERSION = "1.0.0"
+VERSION = "1.0.1"
 IDENTIFIER = "com.sylvan-stack.arbol.flags"
 
 
@@ -20,23 +21,37 @@ def link(path: Path, target: Path) -> None:
         staged.replace(path)
 
 
+def publish_bundle(staged: Path, app: Path, library: Path) -> None:
+    if not os.path.lexists(app):
+        staged.rename(app)
+        return
+    if app.is_symlink() and app.resolve().parent != library:
+        raise SystemExit(f"Another installation owns {app}")
+    info = app / "Contents/Info.plist"
+    if not info.is_file() or plistlib.loads(info.read_bytes()).get("CFBundleIdentifier") != IDENTIFIER:
+        raise SystemExit(f"Another installation owns {app}")
+
+    # On macOS RENAME_SWAP atomically exchanges both installed directories and the old app symlink.
+    rename = ctypes.CDLL(None, use_errno=True).renamex_np
+    rename.argtypes = [ctypes.c_char_p, ctypes.c_char_p, ctypes.c_uint]
+    rename.restype = ctypes.c_int
+    if rename(os.fsencode(staged), os.fsencode(app), 0x00000002) != 0:
+        error = ctypes.get_errno()
+        raise OSError(error, os.strerror(error), app)
+
+
 def install() -> None:
     home = Path(os.environ.get("ARBOL_HOME", Path.home() / ".arbol")).expanduser().resolve()
     library = home / "tools/arbol-flags"
     app = home / "apps/Arbol Flags.app"
     launcher = home / "bin/arbol-flags"
     executable = app / "Contents/MacOS/arbol-flags"
-    for folder in (library, app.parent, launcher.parent):
+    for folder in (app.parent, launcher.parent):
         folder.mkdir(parents=True, exist_ok=True)
-    for path in (app, launcher):
-        if os.path.lexists(path) and not path.is_symlink():
-            raise SystemExit(f"Another installation owns {path}")
-    if app.is_symlink() and app.resolve().parent != library:
-        raise SystemExit(f"Another installation owns {app}")
-    if launcher.is_symlink() and Path(os.readlink(launcher)) != executable:
+    if os.path.lexists(launcher) and (not launcher.is_symlink() or Path(os.readlink(launcher)) != executable):
         raise SystemExit(f"Another installation owns {launcher}")
 
-    with tempfile.TemporaryDirectory(dir=library) as temp:
+    with tempfile.TemporaryDirectory(dir=app.parent) as temp:
         bundle = Path(temp) / "Arbol Flags.app"
         binary = bundle / "Contents/MacOS/arbol-flags"
         binary.parent.mkdir(parents=True)
@@ -44,7 +59,10 @@ def install() -> None:
                         f"{os.uname().machine}-apple-macos14.0", *sorted(SOURCE.glob("*.swift")),
                         "-o", binary], check=True)
         subprocess.run([binary, "--version"], check=True)
-        info = dict(CFBundleName="Arbol Flags", CFBundleDisplayName="Arbol Flags",
+        resources = bundle / "Contents/Resources"
+        resources.mkdir()
+        shutil.copyfile(SOURCE / "ArbolFlags.icns", resources / "ArbolFlags.icns")
+        info = dict(CFBundleIconFile="ArbolFlags.icns", CFBundleName="Arbol Flags", CFBundleDisplayName="Arbol Flags",
                     CFBundleIdentifier=IDENTIFIER, CFBundleExecutable=binary.name,
                     CFBundlePackageType="APPL", CFBundleVersion=VERSION,
                     CFBundleShortVersionString=VERSION, LSMinimumSystemVersion="14.0")
@@ -52,11 +70,7 @@ def install() -> None:
         (bundle / "Contents/Info.plist").write_bytes(plist)
         subprocess.run(["codesign", "--sign", "-", bundle], check=True)
         subprocess.run(["codesign", "--verify", "--strict", bundle], check=True)
-        digest = hashlib.sha256(plist + binary.read_bytes()).hexdigest()[:16]
-        installed = library / f"Arbol Flags-{VERSION}-{digest}.app"
-        if not installed.exists():
-            bundle.rename(installed)
-        link(app, installed)
+        publish_bundle(bundle, app, library)
         link(launcher, executable)
     print(f"Installed {app}\nCommand: {launcher}")
 

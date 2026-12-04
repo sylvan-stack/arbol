@@ -2,7 +2,7 @@ import AppKit
 import SwiftUI
 
 private let usage = "Usage: arbol-flags [--profile FILE] | --version | --help"
-private let version = "1.0.0"
+private let version = "1.0.1"
 
 @main
 enum Command {
