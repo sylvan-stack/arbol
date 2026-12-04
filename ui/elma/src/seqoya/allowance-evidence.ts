@@ -69,8 +69,25 @@ interface CodexWeeklyCalibration {
   };
 }
 
+export interface ProxyWindow {
+  driver: string;
+  subscription: string;
+  createdAt: string;
+  checkedAt: string;
+  minutes: number;
+  observedAt: number;
+  resetsAt: number;
+  usedPercent: number;
+  measuredAt: number;
+  requests: number;
+  totalTokens: number;
+  promptTokens: number;
+  outputTokens: number;
+}
+
 /** Bounded usage evidence returned by Seqoya's native app channel. */
 export interface UsageEvidence {
+  proxyWindows?: ProxyWindow[];
   codexWeeklyCalibration?: CodexWeeklyCalibration[];
   windowEstimates?: WindowEstimate[];
   browserReports?: BrowserReport[];
@@ -775,6 +792,32 @@ function subscriptionMetrics(
       if (matching < 0) windows.push(row);
       else windows[matching] = row;
     }
+  }
+
+  // The proxy counts actual traffic across clients. Keep its input and output counts
+  // separate from the model-equivalent capacity used by planTokenCost.
+  for (const proxy of evidence?.proxyWindows ?? []) {
+    if (account.state !== 'signed_in' || driver !== proxy.driver || account.id !== proxy.subscription
+      || !sameCreation(account.createdAt, proxy.createdAt) || !sameCreation(account.checkedAt, proxy.checkedAt)
+      || proxy.resetsAt <= now || proxy.observedAt > now || proxy.observedAt < Date.parse(account.checkedAt ?? '')) continue;
+    const label = proxy.minutes === weekMinutes ? 'Seven days' : 'Five hours';
+    const index = windows.findIndex(row => row.windowMinutes === proxy.minutes &&
+      (driver === 'codex' || row.label === label));
+    const prior = index < 0 ? undefined : windows[index];
+    const sameCycle = prior && Math.abs(Date.parse(prior.resetsAt ?? '') - proxy.resetsAt) <= 8_000;
+    const newerReading = prior && Date.parse(prior.observedAt ?? '') > proxy.observedAt;
+    if (newerReading && !sameCycle) continue;
+    const at = formatSubscriptionCardTime(new Date(proxy.measuredAt).toISOString());
+    const detail = `Oh My CPA · ${integer.format(proxy.requests)} requests · ${integer.format(proxy.promptTokens)} input · ${integer.format(proxy.outputTokens)} output · ${integer.format(proxy.totalTokens)} total tokens · ${at}.`;
+    const capacity = sameCycle ? capacities.get(prior) : undefined;
+    const reading = newerReading && prior ? prior : project({
+      label: prior?.label ?? label, windowMinutes: proxy.minutes, resetsAt: new Date(proxy.resetsAt).toISOString(),
+      observedAt: new Date(proxy.observedAt).toISOString(), usedPercent: proxy.usedPercent,
+      remainingPercent: 100 - proxy.usedPercent, source: 'Oh My CPA',
+    }, capacity);
+    reading.calibrationDetail = [sameCycle && prior.calibrationDetail, detail].filter(Boolean).join(' ');
+    if (index < 0) windows.push(reading);
+    else windows[index] = reading;
   }
 
   windows.sort((left, right) => (endTime(left) - endTime(right)) || 0);

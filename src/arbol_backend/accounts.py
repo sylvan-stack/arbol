@@ -20,6 +20,7 @@ from .metadata import iso
 from .migration import message
 from .model import Refused
 from .process import Programs
+from .proxy_usage import ProxyUsage
 from .subscription_identity import SubscriptionIdentities, SubscriptionIdentity, SubscriptionProof
 from .validation import Catalogues
 
@@ -63,6 +64,10 @@ class Accounts:
         self.closed = False
         catalogues.fetch = self.raw
         registry.method("accounts.list", self.list)
+        self.proxy = ProxyUsage(programs.identity.home)
+        self.proxy_lock = asyncio.Lock()
+        if not programs.identity.fixture:
+            registry.method("accounts.proxyUsage", self.proxy_usage)
         for operation in ("check", "usage", "models"):
             registry.method("accounts."+operation, partial(self.action, operation), self.target)
         registry.method("accounts.startWindow", self.start_window, self.window_target)
@@ -212,6 +217,15 @@ class Accounts:
         if isinstance(result, Error):
             raise result
         return result
+
+    async def proxy_usage(self, params: Params) -> Params:
+        listing = await self.list({})
+        async with self.proxy_lock:
+            try:
+                return {"windows": await asyncio.to_thread(self.proxy.read, listing)}
+            except Exception:
+                # The console can be absent, locked, restarting or on an incompatible version.
+                raise Error("no_answer") from None
 
     async def list(self, params: Params) -> Params:
         """Read the Drivers' saved catalogue without a vendor call or a database connection."""

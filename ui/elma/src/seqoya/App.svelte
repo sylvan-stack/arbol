@@ -9,7 +9,7 @@
   import { AppChannel } from '../app-channel';
   import { Bridge, Refusal } from '../bridge';
   import { readSeqoyaAppearance, saveSeqoyaAppearance } from '../preferences';
-  import { mergeUsageEvidence, withAllowances, type UsageEvidence } from './allowance-evidence';
+  import { mergeUsageEvidence, withAllowances, type ProxyWindow, type UsageEvidence } from './allowance-evidence';
   import { readAllowanceHistory, saveAllowanceHistory } from './allowance-history';
   import { withModelLabels } from './subscription-model-labels';
   import { readUserScores, saveUserScore, withUserScores } from './subscription-user-scores';
@@ -30,7 +30,9 @@
   let browserError = $state<string>();
   let browserRequest = $state<number>();
   let initialBrowserRead = $state(true);
-  const combinedEvidence = $derived(mergeUsageEvidence(evidence, browserEvidence));
+  let proxyWindows = $state<ProxyWindow[]>([]);
+  let proxyError = $state<string>();
+  const combinedEvidence = $derived({ ...mergeUsageEvidence(evidence, browserEvidence), proxyWindows });
   const waitingForPi = $derived(initialBrowserRead && subscriptions.connected && subscriptions.listing?.drivers.some(
     ({ driver, subscriptions: accounts }) => driver === 'pi' && accounts?.some(
       account => account.family === 'chatgpt' && account.state === 'signed_in',
@@ -57,7 +59,7 @@
     ...subscriptions,
     listing: subscriptionsWithScores,
     saveUserScore: (driver, account, score) => { userScores = saveUserScore(driver, account.id, score); },
-    evidenceError: browserError ?? evidenceError ?? vigor.error,
+    evidenceError: browserError ?? proxyError ?? evidenceError ?? vigor.error,
   });
   const vigorView = $derived<VigorPriorityView>({
     ...vigor,
@@ -74,6 +76,7 @@
     },
     accountIssues: [
       ...(subscriptions.error ? [subscriptions.error] : []),
+      ...(proxyError ? [proxyError] : []),
       ...(evidenceError ? [evidenceError] : []),
       ...(subscriptions.listing?.drivers.flatMap(({ driver, error }) =>
         error ? [driver + ' accounts · ' + error.message] : []) ?? []),
@@ -82,6 +85,7 @@
   let renameSubscription: RenameSubscription | undefined;
   let activeTab = 'Subscriptions';
   let readSubscriptions: (() => Promise<void>) | undefined;
+  let readProxyUsage: (() => Promise<void>) | undefined;
   let readVigor: (() => Promise<void>) | undefined;
   let readBrowserUsage: ((savedOnly: boolean) => Promise<void>) | undefined;
   let readUsage: ((driver: string, subscription: string, startWindow?: boolean) => Promise<void>) | undefined;
@@ -91,6 +95,7 @@
   function refreshSubscriptions(retryStarts = false) {
     if (retryStarts) retryWindowStarts?.();
     void readSubscriptions?.();
+    void readProxyUsage?.();
     void readVigor?.();
     if (activeTab === 'Subscriptions' || activeTab === 'Vigor') void readBrowserUsage?.(activeTab !== 'Subscriptions');
   }
@@ -116,7 +121,10 @@
     retryWindowStarts = () => attemptedStarts.clear();
     const expiryClock = setInterval(() => { now = Date.now(); refreshWindows(); }, 30_000);
     const calibrationClock = setInterval(() => {
-      if (!document.hidden && (activeTab === 'Subscriptions' || activeTab === 'Vigor')) void readVigor?.();
+      if (!document.hidden && (activeTab === 'Subscriptions' || activeTab === 'Vigor')) {
+        void readVigor?.();
+        void readProxyUsage?.();
+      }
     }, 300_000);
     let active = true;
     let connection = 0;
@@ -151,6 +159,29 @@
     bridge.subscribe('installation', {}, () => {}, (error) => {
       connectionStatus = error?.message ?? 'Installation status updates ended.';
     });
+
+    let proxyRequest: number | undefined;
+    readProxyUsage = async () => {
+      if (!active || !subscriptions.connected || proxyRequest === connection) return;
+      const requestedOn = connection;
+      proxyRequest = requestedOn;
+      try {
+        const { windows } = await bridge.call<{ windows: ProxyWindow[] }>('accounts.proxyUsage');
+        if (isCurrent(requestedOn)) {
+          proxyWindows = windows;
+          proxyError = undefined;
+          now = Date.now();
+        }
+      } catch (error) {
+        if (isCurrent(requestedOn)) {
+          proxyWindows = [];
+          proxyError = error instanceof Refusal && error.detail.code === 'unknown_method'
+            ? undefined : 'Could not read CLI Proxy metrics from Oh My CPA.';
+        }
+      } finally {
+        if (proxyRequest === requestedOn) proxyRequest = undefined;
+      }
+    };
 
     async function withActivity(listing: SubscriptionListing): Promise<SubscriptionListing> {
       const drivers = await Promise.all(listing.drivers.map(async (entry) => {
