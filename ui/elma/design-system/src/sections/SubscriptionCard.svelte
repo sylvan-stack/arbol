@@ -10,11 +10,13 @@
     type SubscriptionAvailability, type SubscriptionRecord, type SubscriptionView,
   } from './seqoya-subscriptions';
 
-  let { driver, subscription, view, availability, onOpenUsage, onRename }: {
+  let { driver, subscription, view, availability, displayName, unavailableMessage, onOpenUsage, onRename }: {
     driver: string;
     subscription: SubscriptionRecord;
     view: SubscriptionView;
     availability?: SubscriptionAvailability;
+    displayName?: string;
+    unavailableMessage?: string;
     onOpenUsage?: OpenSubscriptionUsage;
     onRename?: RenameSubscription;
   } = $props();
@@ -30,7 +32,7 @@
   const scoreErrorId = $props.id();
   const userScore = $derived(subscription.userScore ?? defaultSubscriptionUserScore);
   const key = $derived(subscriptionKey(driver, subscription.id));
-  const name = $derived(subscriptionName(driver, subscription));
+  const name = $derived(displayName ?? subscriptionName(driver, subscription));
   const metrics = $derived(subscription.metrics);
   const resets = $derived(metrics?.limitResets);
   const proxyOnly = $derived(subscription.auth === 'proxy');
@@ -105,13 +107,13 @@
   {:else}
     <div class="subscription-heading">
       <h2>{name}</h2>
-      {#if onRename && !availability && !proxyOnly}
+      {#if onRename && !displayName && !availability && !proxyOnly}
         <button class="edit-name" onclick={startEdit} disabled={!view.connected} aria-label={'Edit ' + name}>Edit</button>
       {/if}
     </div>
   {/if}
   {#if availability === 'unverified'}
-    <p class="small warning">Account details unavailable.</p>
+    <p class="small warning">{unavailableMessage ?? 'Account details unavailable.'}</p>
   {:else}
     {#if availability === 'stale'}<p class="small warning">Showing last known account details.</p>{/if}
     {#if view.nameNotices?.[key]}<p class="small warning" role="status">{view.nameNotices[key]}</p>{/if}
@@ -192,7 +194,7 @@
           {/if}
         </div>
       {/if}
-      {#if provider && onOpenUsage && !availability}
+      {#if provider && onOpenUsage && !availability && !proxyOnly}
         <div class="row usage-actions">
           <Button label={view.usageOpening === key ? 'Verifying and opening…' : 'Open in ' + provider} tone="ghost" busy={view.usageOpening === key}
             disabled={!view.connected || (!!view.usageOpening && view.usageOpening !== key)}

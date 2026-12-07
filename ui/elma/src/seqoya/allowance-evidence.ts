@@ -1,5 +1,6 @@
 import {
-  formatSubscriptionCardTime, formatSubscriptionTime, subscriptionKey, type AllowanceView, type SubscriptionListing,
+  configuredSubscriptionRoster, formatSubscriptionCardTime, formatSubscriptionTime, subscriptionKey,
+  type AllowanceView, type ConfiguredSubscriptionCard, type SubscriptionListing,
   type EstimatedTokenCost, type SubscriptionMetrics, type SubscriptionPrice, type SubscriptionRecord, type SubscriptionWindow,
 } from '../../design-system/src/sections/seqoya-subscriptions';
 import { formatVigorNumber, formatVigorTokens } from '../../design-system/src/sections/seqoya-vigor-format';
@@ -904,26 +905,20 @@ export function withAllowances(
 }
 
 
-const proxyTitles = new Map([['claude', 'Claude Code'], ['codex', 'Codex'], ['kimi', 'Kimi Code']]);
+const quotaProviders = new Set(['claude', 'codex', 'kimi']);
 
-function usesProxyQuota(driver: string, family: string): boolean {
-  return driver === 'claude' && family === 'anthropic' || driver === 'codex' && family === 'chatgpt'
-    || driver === 'pi' && ['chatgpt', 'kimi-coding'].includes(family);
-}
-
-/** The Subscriptions card uses observed proxy quotas; Vigor still uses the legacy evidence projection. */
-export function withProxyQuotas(
+/** The owner's card roster is independent of the Driver and proxy catalogues. */
+export function configuredSubscriptionCards(
   listing: SubscriptionListing | undefined, readings: ProxyWindow[], now: number,
-): SubscriptionListing | undefined {
-  const byCredential = new Map<string, { reading: ProxyWindow; title: string; windows: Map<string, SubscriptionWindow> }>();
+): ConfiguredSubscriptionCard[] {
+  const byCredential = new Map<string, { reading: ProxyWindow; windows: Map<string, SubscriptionWindow> }>();
   for (const reading of readings) {
-    const title = proxyTitles.get(reading.provider ?? '');
-    if (!title || !reading.credential || !/^[a-f0-9]{64}$/.test(reading.credential) || !reading.label
+    if (!quotaProviders.has(reading.provider ?? '') || !reading.credential || !/^[a-f0-9]{64}$/.test(reading.credential) || !reading.label
       || !Number.isSafeInteger(reading.minutes) || reading.minutes < 1 || reading.minutes > 32 * 1440
       || !Number.isSafeInteger(reading.observedAt) || reading.observedAt <= 0 || reading.observedAt > now
       || !Number.isSafeInteger(reading.resetsAt) || reading.resetsAt > 8_640_000_000_000_000 || reading.resetsAt <= now
       || !Number.isFinite(reading.usedPercent) || reading.usedPercent < 0 || reading.usedPercent > 100) continue;
-    const group = byCredential.get(reading.credential) ?? { reading, title, windows: new Map() };
+    const group = byCredential.get(reading.credential) ?? { reading, windows: new Map() };
     byCredential.set(reading.credential, group);
     const observedAt = new Date(reading.observedAt).toISOString();
     const older = group.windows.get(reading.label)?.observedAt;
@@ -934,28 +929,69 @@ export function withProxyQuotas(
       observedAt, source: 'Oh My CPA', usedPercent: reading.usedPercent, remainingPercent: 100 - reading.usedPercent,
     });
   }
-  if (!listing && !byCredential.size) return undefined;
-  const matched = new Set<string>();
-  const drivers: SubscriptionListing['drivers'] = (listing?.drivers ?? []).map(entry => ({
-    ...entry,
-    subscriptions: entry.subscriptions?.map(account => {
-      if (!usesProxyQuota(entry.driver, account.family)) return account;
-      const match = [...byCredential].filter(([, { reading }]) => !entry.error && account.state === 'signed_in'
-        && reading.driver === entry.driver && reading.subscription === account.id
-        && sameCreation(account.createdAt, reading.createdAt) && sameCreation(account.checkedAt, reading.checkedAt));
-      const metrics = account.metrics;
-      if (match.length === 1) {
-        const [credential, group] = match[0];
-        matched.add(credential);
-        return { ...account, metrics: { ...metrics, windows: [...group.windows.values()], issues: [] } };
-      }
-      return { ...account, metrics: { ...metrics, windows: [], issues: account.state === 'signed_in' && !entry.error
-        ? ['No current CLI Proxy quota matched this subscription.'] : [] } };
-    }),
-  }));
-  const unmatched = [...byCredential].filter(([key]) => !matched.has(key))
-    .map(([id, group]) => ({ id, family: group.title, label: group.title + ' · CLI Proxy',
-      auth: 'proxy', state: 'signed_in', metrics: { windows: [...group.windows.values()] } }));
-  if (unmatched.length) drivers.push({ driver: 'proxy', subscriptions: unmatched });
-  return { drivers };
+  const groups = [...byCredential.values()];
+  function only<T>(matches: T[]): T | undefined {
+    return matches.length === 1 ? matches[0] : undefined;
+  }
+  function findAccount(driver: string, family: string) {
+    const entry = only((listing?.drivers ?? []).filter(item => item.driver === driver));
+    const record = only((entry?.subscriptions ?? []).filter(item => item.id === family && item.family === family));
+    return { driver, record, stale: !!entry?.error };
+  }
+  type Account = ReturnType<typeof findAccount>;
+  type Quota = (typeof groups)[number];
+  type Slot = (typeof configuredSubscriptionRoster)[number][0];
+  function boundQuota(account: Account, provider: string): Quota | undefined {
+    const record = account.record;
+    if (!record || account.stale || record.state !== 'signed_in') return undefined;
+    return only(groups.filter(({ reading }) => reading.provider === provider && reading.driver === account.driver
+      && reading.subscription === record.id && sameCreation(record.createdAt, reading.createdAt)
+      && sameCreation(record.checkedAt, reading.checkedAt)));
+  }
+  function unavailable(id: Slot, displayName: string, unavailableMessage: string): ConfiguredSubscriptionCard {
+    return { driver: 'unavailable', displayName, availability: 'unverified', unavailableMessage,
+      subscription: { id, family: id, label: displayName, auth: 'unknown', state: 'unknown' } };
+  }
+  function proxyCard(id: Slot, displayName: string, quota: Quota): ConfiguredSubscriptionCard {
+    return { driver: 'proxy', displayName, subscription: { id, family: id, label: displayName,
+      auth: 'proxy', state: 'signed_in', metrics: { windows: [...quota.windows.values()] } } };
+  }
+  function accountCard(id: Slot, displayName: string, account: Account, useQuota: boolean, quota?: Quota): ConfiguredSubscriptionCard {
+    const record = account.record;
+    if (!record) return unavailable(id, displayName, 'Account details unavailable.');
+    const subscription = !useQuota ? record : { ...record, metrics: { ...record.metrics,
+      windows: quota ? [...quota.windows.values()] : [],
+      issues: quota || account.stale ? [] : ['No current CLI Proxy quota matched this subscription.'],
+    } };
+    return { driver: account.driver, displayName, subscription, availability: account.stale ? 'stale' : undefined };
+  }
+
+  const main = findAccount('codex', 'chatgpt');
+  const mainQuota = boundQuota(main, 'codex');
+  // Never assign one Codex credential to both cards, or guess which one is old
+  // before the main account is bound. Multiple remaining credentials are ambiguous.
+  const oldQuota = mainQuota && only(groups.filter(group => group.reading.provider === 'codex' && group !== mainQuota));
+  const claude = findAccount('claude', 'anthropic');
+  const kimi = findAccount('pi', 'kimi-coding');
+  function providerCard(id: Slot, displayName: string, account: Account, provider: string) {
+    const bound = boundQuota(account, provider);
+    if (bound) return accountCard(id, displayName, account, true, bound);
+    const providerQuota = only(groups.filter(group => group.reading.provider === provider));
+    // With no verified account binding, show the single provider credential
+    // without carrying the local account's actions, score, or reset grants.
+    return providerQuota ? proxyCard(id, displayName, providerQuota) : accountCard(id, displayName, account, true);
+  }
+
+  return configuredSubscriptionRoster.map(([id, displayName]) => {
+    switch (id) {
+      case 'codex': return accountCard(id, displayName, main, true, mainQuota);
+      case 'claude': return providerCard(id, displayName, claude, 'claude');
+      case 'old-codex': return oldQuota ? proxyCard(id, displayName, oldQuota)
+        : unavailable(id, displayName, 'No separate Old Codex quota could be verified.');
+      case 'codex-api-credits': return unavailable(id, displayName, 'No verified monthly API credit balance or expiry.');
+      case 'kimi': return providerCard(id, displayName, kimi, 'kimi');
+      case 'minimax': return accountCard(id, displayName, findAccount('pi', 'minimax'), false);
+      case 'deepseek': return accountCard(id, displayName, findAccount('pi', 'deepseek'), false);
+    }
+  });
 }

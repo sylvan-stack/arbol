@@ -234,8 +234,27 @@ export interface SubscriptionListing {
   }[];
 }
 
+export const configuredSubscriptionRoster = [
+  ['codex', 'Codex'],
+  ['claude', 'Claude Code'],
+  ['old-codex', 'Old Codex'],
+  ['codex-api-credits', 'Codex API Credits'],
+  ['kimi', 'Kimi Code'],
+  ['minimax', 'Minimax'],
+  ['deepseek', 'DeepSeek'],
+] as const;
+
+export interface ConfiguredSubscriptionCard {
+  driver: string;
+  subscription: SubscriptionRecord;
+  displayName: string;
+  availability?: SubscriptionAvailability;
+  unavailableMessage?: string;
+}
+
 export interface SubscriptionView {
   connected: boolean;
+  orderedCards?: ConfiguredSubscriptionCard[];
   saveUserScore?: (driver: string, account: SubscriptionRecord, score: number) => void;
   loading?: boolean;
   listing?: SubscriptionListing;

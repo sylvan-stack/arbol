@@ -9,7 +9,7 @@
   import { AppChannel } from '../app-channel';
   import { Bridge, Refusal } from '../bridge';
   import { readSeqoyaAppearance, saveSeqoyaAppearance } from '../preferences';
-  import { mergeUsageEvidence, withAllowances, withProxyQuotas, type ProxyWindow, type UsageEvidence } from './allowance-evidence';
+  import { mergeUsageEvidence, withAllowances, configuredSubscriptionCards, type ProxyWindow, type UsageEvidence } from './allowance-evidence';
   import { readAllowanceHistory, saveAllowanceHistory } from './allowance-history';
   import { withModelLabels } from './subscription-model-labels';
   import { readUserScores, saveUserScore, withUserScores } from './subscription-user-scores';
@@ -58,7 +58,8 @@
   });
   const subscriptionView = $derived<SubscriptionView>({
     ...subscriptions,
-    listing: withProxyQuotas(subscriptionsWithScores, proxyWindows, now),
+    listing: subscriptionsWithScores,
+    orderedCards: configuredSubscriptionCards(subscriptionsWithScores, proxyWindows, now),
     saveUserScore: (driver, account, score) => { userScores = saveUserScore(driver, account.id, score); },
     evidenceError: browserError ?? proxyError ?? evidenceError ?? vigor.error,
   });
