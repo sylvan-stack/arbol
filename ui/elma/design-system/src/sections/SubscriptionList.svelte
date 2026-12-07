@@ -47,7 +47,7 @@
 <section class="stack" aria-label="Subscriptions">
   <div class="row spread">
     {#if !embedded}
-      <PageHeader title="Subscriptions" description="Accounts reported by the installation’s drivers." {count} />
+      <PageHeader title="Subscriptions" description="Driver accounts and CLI Proxy allowances." {count} />
     {:else if count !== undefined}
       <p class="small muted">{count} {count === 1 ? 'subscription' : 'subscriptions'}{unavailable ? ` · ${unavailable} unavailable` : ''}</p>
     {/if}
@@ -75,7 +75,7 @@
     </ul>
   {:else if view.listing && !failures.length}
     <div class="panel">
-      <EmptyState title="No subscriptions found" action="" description={view.listing.drivers.length ? 'The available drivers reported no subscriptions.' : 'The installation’s backend found no installed drivers.'} />
+      <EmptyState title="No subscriptions found" action="" description={view.listing.drivers.length ? 'No Driver accounts or CLI Proxy allowances were found.' : 'The installation’s backend found no installed drivers.'} />
     </div>
   {/if}
 </section>

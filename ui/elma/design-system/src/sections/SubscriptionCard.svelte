@@ -33,6 +33,7 @@
   const name = $derived(subscriptionName(driver, subscription));
   const metrics = $derived(subscription.metrics);
   const resets = $derived(metrics?.limitResets);
+  const proxyOnly = $derived(subscription.auth === 'proxy');
   const payAsYouGo = $derived(driver === 'pi' && ['deepseek', 'minimax'].includes(subscription.family));
   const provider = $derived(subscriptionProviderOrder.has(subscriptionKey(driver, subscription.family))
     ? subscriptionVendor(driver, subscription.family) : undefined);
@@ -104,7 +105,7 @@
   {:else}
     <div class="subscription-heading">
       <h2>{name}</h2>
-      {#if onRename && !availability}
+      {#if onRename && !availability && !proxyOnly}
         <button class="edit-name" onclick={startEdit} disabled={!view.connected} aria-label={'Edit ' + name}>Edit</button>
       {/if}
     </div>
@@ -125,7 +126,14 @@
     {/if}
     {#if !payAsYouGo || metrics?.windows.length}
       {#each sortAllowanceWindows(metrics?.windows ?? []) as window}
-        <SubscriptionAllowance {window} />
+        {#if window.label.includes(' · ')}
+          <div class="scoped-window">
+            <p class="small muted">{window.label}</p>
+            <SubscriptionAllowance {window} />
+          </div>
+        {:else}
+          <SubscriptionAllowance {window} />
+        {/if}
       {:else}
         <p class="small muted">No saved allowance windows.</p>
       {/each}
@@ -139,7 +147,7 @@
     {#if view.usageLinkErrors?.[key]}<p class="small warning" role="status">{view.usageLinkErrors[key]}</p>{/if}
 
     <div class="subscription-footer stack">
-      {#if !payAsYouGo && !metrics?.balance && (view.saveUserScore || subscription.userScore !== undefined)}
+      {#if !proxyOnly && !payAsYouGo && !metrics?.balance && (view.saveUserScore || subscription.userScore !== undefined)}
         <dl class="metrics user-score">
           <dt>User score</dt>
           <dd>
@@ -207,6 +215,7 @@
   .subscription-heading:hover .edit-name, .subscription-heading:focus-within .edit-name { opacity: 1; }
   .edit-name:disabled { color: var(--disabled); }
   @media (hover: none) { .edit-name { opacity: 1; } }
+  .scoped-window > p { margin: 0 0 4px; }
   .usage-actions { flex-wrap: wrap; }
   .subscription-footer { margin-top: auto; border-top: 1px solid var(--border); padding-top: 12px; }
   .subscription-footer:not(:has(*)) { display: none; }
