@@ -70,19 +70,23 @@ interface CodexWeeklyCalibration {
 }
 
 export interface ProxyWindow {
-  driver: string;
-  subscription: string;
-  createdAt: string;
-  checkedAt: string;
+  credential?: string;
+  provider?: string;
+  label?: string;
+  approximateReset?: boolean;
+  driver?: string;
+  subscription?: string;
+  createdAt?: string;
+  checkedAt?: string;
   minutes: number;
   observedAt: number;
   resetsAt: number;
   usedPercent: number;
   measuredAt: number;
-  requests: number;
-  totalTokens: number;
-  promptTokens: number;
-  outputTokens: number;
+  requests?: number;
+  totalTokens?: number;
+  promptTokens?: number;
+  outputTokens?: number;
 }
 
 /** Bounded usage evidence returned by Seqoya's native app channel. */
@@ -797,7 +801,8 @@ function subscriptionMetrics(
   // The proxy counts actual traffic across clients. Keep its input and output counts
   // separate from the model-equivalent capacity used by planTokenCost.
   for (const proxy of evidence?.proxyWindows ?? []) {
-    if (account.state !== 'signed_in' || driver !== proxy.driver || account.id !== proxy.subscription
+    if (proxy.requests === undefined || proxy.promptTokens === undefined || proxy.outputTokens === undefined
+      || proxy.totalTokens === undefined || account.state !== 'signed_in' || driver !== proxy.driver || account.id !== proxy.subscription
       || !sameCreation(account.createdAt, proxy.createdAt) || !sameCreation(account.checkedAt, proxy.checkedAt)
       || proxy.resetsAt <= now || proxy.observedAt > now || proxy.observedAt < Date.parse(account.checkedAt ?? '')) continue;
     const label = proxy.minutes === weekMinutes ? 'Seven days' : 'Five hours';
@@ -896,4 +901,61 @@ export function withAllowances(
       return { ...account, allowance: view, metrics };
     }),
   })) };
+}
+
+
+const proxyTitles = new Map([['claude', 'Claude Code'], ['codex', 'Codex'], ['kimi', 'Kimi Code']]);
+
+function usesProxyQuota(driver: string, family: string): boolean {
+  return driver === 'claude' && family === 'anthropic' || driver === 'codex' && family === 'chatgpt'
+    || driver === 'pi' && ['chatgpt', 'kimi-coding'].includes(family);
+}
+
+/** The Subscriptions card uses observed proxy quotas; Vigor still uses the legacy evidence projection. */
+export function withProxyQuotas(
+  listing: SubscriptionListing | undefined, readings: ProxyWindow[], now: number,
+): SubscriptionListing | undefined {
+  const byCredential = new Map<string, { reading: ProxyWindow; title: string; windows: Map<string, SubscriptionWindow> }>();
+  for (const reading of readings) {
+    const title = proxyTitles.get(reading.provider ?? '');
+    if (!title || !reading.credential || !/^[a-f0-9]{64}$/.test(reading.credential) || !reading.label
+      || !Number.isSafeInteger(reading.minutes) || reading.minutes < 1 || reading.minutes > 32 * 1440
+      || !Number.isSafeInteger(reading.observedAt) || reading.observedAt <= 0 || reading.observedAt > now
+      || !Number.isSafeInteger(reading.resetsAt) || reading.resetsAt > 8_640_000_000_000_000 || reading.resetsAt <= now
+      || !Number.isFinite(reading.usedPercent) || reading.usedPercent < 0 || reading.usedPercent > 100) continue;
+    const group = byCredential.get(reading.credential) ?? { reading, title, windows: new Map() };
+    byCredential.set(reading.credential, group);
+    const observedAt = new Date(reading.observedAt).toISOString();
+    const older = group.windows.get(reading.label)?.observedAt;
+    if (older && Date.parse(older) > reading.observedAt) continue;
+    group.windows.set(reading.label, {
+      label: reading.label, windowMinutes: reading.minutes, resetsAt: new Date(reading.resetsAt).toISOString(),
+      remainingMinutes: (reading.resetsAt - now) / 60_000, approximateReset: reading.approximateReset,
+      observedAt, source: 'Oh My CPA', usedPercent: reading.usedPercent, remainingPercent: 100 - reading.usedPercent,
+    });
+  }
+  if (!listing && !byCredential.size) return undefined;
+  const matched = new Set<string>();
+  const drivers: SubscriptionListing['drivers'] = (listing?.drivers ?? []).map(entry => ({
+    ...entry,
+    subscriptions: entry.subscriptions?.map(account => {
+      if (!usesProxyQuota(entry.driver, account.family)) return account;
+      const match = [...byCredential].filter(([, { reading }]) => !entry.error && account.state === 'signed_in'
+        && reading.driver === entry.driver && reading.subscription === account.id
+        && sameCreation(account.createdAt, reading.createdAt) && sameCreation(account.checkedAt, reading.checkedAt));
+      const metrics = account.metrics;
+      if (match.length === 1) {
+        const [credential, group] = match[0];
+        matched.add(credential);
+        return { ...account, metrics: { ...metrics, windows: [...group.windows.values()], issues: [] } };
+      }
+      return { ...account, metrics: { ...metrics, windows: [], issues: account.state === 'signed_in' && !entry.error
+        ? ['No current CLI Proxy quota matched this subscription.'] : [] } };
+    }),
+  }));
+  const unmatched = [...byCredential].filter(([key]) => !matched.has(key))
+    .map(([id, group]) => ({ id, family: group.title, label: group.title + ' · CLI Proxy',
+      auth: 'proxy', state: 'signed_in', metrics: { windows: [...group.windows.values()] } }));
+  if (unmatched.length) drivers.push({ driver: 'proxy', subscriptions: unmatched });
+  return { drivers };
 }

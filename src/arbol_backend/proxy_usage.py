@@ -2,15 +2,16 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
 import socket
 import stat
 import sys
-from collections.abc import Callable, Iterator
+from collections.abc import Callable
 from contextlib import closing
-from http.client import HTTPConnection
+from http.client import HTTPConnection, HTTPException
 from http.cookies import SimpleCookie
 from pathlib import Path
 from typing import Any
@@ -20,6 +21,7 @@ Params = dict[str, Any]
 
 # Only these account-wide windows have an equivalent on the Subscription page.
 WINDOWS = {"claude": {"five_hour": 300, "seven_day": 10_080}, "codex": {"weekly": 10_080, "primary": 300}}
+PROXY_FAMILIES = {"claude": ("claude", "anthropic"), "codex": ("codex", "chatgpt"), "kimi": ("pi", "kimi-coding")}
 MAX_RESPONSE = 4 * 1024 * 1024
 
 
@@ -81,30 +83,87 @@ class ProxyUsage:
             snapshots = quota["items"]
             as_of = quota["as_of_ms"]
             rows: list[Params] = []
-            for name, account, index in matched_accounts(listing, files):
-                for item in snapshots:
-                    if item.get("provider") == name and item.get("auth_index") == index:
-                        for window in item["windows"]:
-                            row = window_metrics(get, index, name, window, item["observed_at_ms"], as_of)
-                            if row:
-                                rows.append(dict(row, driver=name, subscription=account["id"],
-                                                 createdAt=account["createdAt"], checkedAt=account["checkedAt"]))
+            active = {(f.get("provider"), f.get("auth_index")) for f in files
+                      if f.get("provider") in PROXY_FAMILIES and not f.get("disabled")
+                      and isinstance(f.get("auth_index"), str) and f["auth_index"]}
+            bindings = proxy_bindings(listing, files)
+            for item in snapshots:
+                provider, index = item.get("provider"), item.get("auth_index")
+                if not isinstance(provider, str) or not isinstance(index, str) or (provider, index) not in active:
+                    continue
+                credential = hashlib.sha256(f"{provider}\0{index}".encode()).hexdigest()
+                for window in item["windows"]:
+                    observed = item["observed_at_ms"]
+                    row = proxy_quota(provider, window, observed, as_of)
+                    if not row:
+                        continue
+                    binding = bindings.get((provider, index))
+                    if binding:
+                        driver, account = binding
+                        row.update(driver=driver, subscription=account["id"],
+                                   createdAt=account["createdAt"], checkedAt=account["checkedAt"])
+                        # Only legacy account-wide rows feed Vigor's existing estimate path.
+                        if provider in WINDOWS and row["label"] in ("Five hours", "Seven days"):
+                            try:
+                                totals = window_metrics(get, index, provider, window, observed, as_of)
+                            except (OSError, HTTPException, ValueError, KeyError, TypeError):
+                                conn.close()
+                                totals = None
+                            if totals:
+                                row.update(totals)
+                    rows.append(dict(row, credential=credential, provider=provider))
             return rows
 
 
-def matched_accounts(listing: Params, files: list[Params]) -> Iterator[tuple[str, Params, str]]:
-    for driver in listing["drivers"]:
-        name = driver["driver"]
-        if name not in WINDOWS:
-            continue
-        for account in driver.get("subscriptions", []):
-            email = account.get("account", {}).get("email", "").casefold()
-            if not email or account["state"] != "signed_in" or not account.get("checkedAt"):
+def proxy_bindings(listing: Params, files: list[Params]) -> dict[tuple[str, str], tuple[str, Params]]:
+    claims: dict[tuple[str, str], list[tuple[str, Params]]] = {}
+    for provider, (driver, family) in PROXY_FAMILIES.items():
+        for entry in listing.get("drivers", []):
+            if entry.get("driver") != driver or entry.get("error"):
                 continue
-            matches = [f["auth_index"] for f in files if f.get("provider") == name and not f.get("disabled")
-                       and str(f.get("email", "")).casefold() == email]
-            if len(matches) == 1 and isinstance(matches[0], str) and matches[0]:
-                yield name, account, matches[0]
+            for account in entry.get("subscriptions", []):
+                email = account.get("account", {}).get("email", "").strip().casefold()
+                if (account.get("family") != family or not email or account.get("state") != "signed_in"
+                        or not account.get("createdAt") or not account.get("checkedAt")):
+                    continue
+                indexes = [f.get("auth_index") for f in files if f.get("provider") == provider
+                           and not f.get("disabled") and str(f.get("email", "")).strip().casefold() == email]
+                if len(indexes) == 1 and isinstance(indexes[0], str) and indexes[0]:
+                    claims.setdefault((provider, indexes[0]), []).append((driver, account))
+    return {key: accounts[0] for key, accounts in claims.items() if len(accounts) == 1}
+
+
+def proxy_quota(provider: str, window: Params, observed: int, as_of: int) -> Params | None:
+    if window.get("is_physical_unavailable"):
+        return None
+    start, reset, used = (window.get(key) for key in ("cycle_start_ms", "cycle_reset_ms", "used_percent"))
+    hours = window.get("period_hours")
+    if (type(start) is not int or type(reset) is not int or type(observed) is not int or type(as_of) is not int
+            or not 0 < start <= observed <= as_of < reset <= 8_640_000_000_000_000
+            or not isinstance(used, (int, float)) or isinstance(used, bool) or not 0 <= used <= 100):
+        return None
+    if not isinstance(hours, (int, float)) or isinstance(hours, bool) or not 0 < hours <= 32 * 24:
+        if provider != "kimi" or not 0 < reset - start <= 32 * 24 * 3_600_000:
+            return None
+        hours = (reset - start) / 3_600_000
+    minutes = round(hours * 60)
+    if minutes < 1 or not isinstance(window.get("window_id"), str):
+        return None
+    key = window["window_id"]
+    if provider == "claude" and key == "seven_day_fable" and minutes == 10_080:
+        label = "Seven days · Fable"
+    elif minutes == 10_080 and (provider, key) in (("claude", "seven_day"), ("codex", "weekly")):
+        label = "Seven days"
+    elif minutes == 300 and ((provider == "claude" and key == "five_hour") or (provider == "codex" and key in ("primary", "five_hour"))):
+        label = "Five hours"
+    elif provider == "kimi" and (key.startswith("kimi_") or key == "five_hour"):
+        label = {300: "Five hours", 1440: "Daily", 10_080: "Seven days"}.get(minutes, "Kimi Code allowance")
+        if 28 * 1440 <= minutes <= 32 * 1440:
+            label = "Monthly, Kimi Code"
+    else:
+        return None
+    return dict(label=label, minutes=minutes, observedAt=observed, resetsAt=reset, usedPercent=used,
+                measuredAt=as_of, approximateReset=window.get("is_approximate") is True)
 
 
 def window_metrics(get: Callable[[str], Params], index: str, driver: str, window: Params,
@@ -113,8 +172,9 @@ def window_metrics(get: Callable[[str], Params], index: str, driver: str, window
     if not minutes or window.get("period_hours") != minutes / 60 or window.get("is_physical_unavailable"):
         return None
     start, reset, used = window["cycle_start_ms"], window["cycle_reset_ms"], window["used_percent"]
-    if (not all(type(v) is int and 0 < v < 2**53 for v in (start, reset, observed, as_of))
-            or not start <= observed <= as_of < reset or type(used) not in (int, float) or not 0 <= used <= 100):
+    if (type(start) is not int or type(reset) is not int or type(observed) is not int or type(as_of) is not int
+            or not 0 < start <= observed <= as_of < reset <= 8_640_000_000_000_000
+            or not isinstance(used, (int, float)) or isinstance(used, bool) or not 0 <= used <= 100):
         return None
     query = urlencode({"auth_index": index, "preset": "custom", "from": start, "to": as_of})
     totals = get("trends/usage?" + query)["totals"]
@@ -134,18 +194,25 @@ def read_app_windows(backend: Path) -> list[Params]:
     info = backend.lstat()
     if not stat.S_ISSOCK(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
         raise ValueError("Invalid installation socket")
-    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as connection:
-        connection.settimeout(12)
-        connection.connect(str(backend))
-        with connection.makefile("rb") as stream:
-            hello = json.loads(stream.readline(65536))
-            if hello.get("type") != "hello" or hello.get("bridge") != 2:
-                raise ValueError("Invalid installation greeting")
-            connection.sendall(b'{"type":"call","id":"usage","method":"accounts.list","params":{}}\n')
-            reply = json.loads(stream.readline(1024 * 1024))
-            if reply.get("type") != "reply" or reply.get("id") != "usage" or "result" not in reply:
-                raise ValueError("Account catalogue unavailable")
-    return ProxyUsage(Path.home()).read(reply["result"])
+    # The catalogue is only for attaching a credential to a Driver card.
+    listing: Params = {}
+    try:
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as connection:
+            connection.settimeout(12)
+            connection.connect(str(backend))
+            with connection.makefile("rb") as stream:
+                hello = json.loads(stream.readline(65536))
+                if hello.get("type") != "hello" or hello.get("bridge") != 2:
+                    raise ValueError("Invalid installation greeting")
+                connection.sendall(b'{"type":"call","id":"usage","method":"accounts.list","params":{}}\n')
+                reply = json.loads(stream.readline(1024 * 1024))
+                if reply.get("type") != "reply" or reply.get("id") != "usage" or "result" not in reply:
+                    raise ValueError("Account catalogue unavailable")
+        if isinstance(reply["result"], dict):
+            listing = reply["result"]
+    except (OSError, ValueError):
+        pass
+    return ProxyUsage(Path.home()).read(listing)
 
 
 if __name__ == "__main__":

@@ -9,7 +9,7 @@
   import { AppChannel } from '../app-channel';
   import { Bridge, Refusal } from '../bridge';
   import { readSeqoyaAppearance, saveSeqoyaAppearance } from '../preferences';
-  import { mergeUsageEvidence, withAllowances, type ProxyWindow, type UsageEvidence } from './allowance-evidence';
+  import { mergeUsageEvidence, withAllowances, withProxyQuotas, type ProxyWindow, type UsageEvidence } from './allowance-evidence';
   import { readAllowanceHistory, saveAllowanceHistory } from './allowance-history';
   import { withModelLabels } from './subscription-model-labels';
   import { readUserScores, saveUserScore, withUserScores } from './subscription-user-scores';
@@ -58,7 +58,7 @@
   });
   const subscriptionView = $derived<SubscriptionView>({
     ...subscriptions,
-    listing: subscriptionsWithScores,
+    listing: withProxyQuotas(subscriptionsWithScores, proxyWindows, now),
     saveUserScore: (driver, account, score) => { userScores = saveUserScore(driver, account.id, score); },
     evidenceError: browserError ?? proxyError ?? evidenceError ?? vigor.error,
   });
@@ -184,12 +184,12 @@
       const requestedOn = connection;
       proxyRequest = requestedOn;
       try {
-        const { windows } = await bridge.call<{ windows: ProxyWindow[] }>('accounts.proxyUsage').catch(async error => {
+        const reply = await app.call('app.readProxyUsage').catch(error => {
           if (!(error instanceof Refusal) || error.detail.code !== 'unknown_method') throw error;
-          const reply = await app.call('app.readProxyUsage');
-          if (!Array.isArray(reply.windows)) throw new Error('Invalid proxy metrics.');
-          return { windows: reply.windows as ProxyWindow[] };
+          return bridge.call<{ windows: ProxyWindow[] }>('accounts.proxyUsage');
         });
+        if (!Array.isArray(reply.windows)) throw new Error('Invalid proxy metrics.');
+        const windows = reply.windows as ProxyWindow[];
         if (isCurrent(requestedOn)) {
           proxyWindows = windows;
           proxyError = undefined;
@@ -197,7 +197,6 @@
         }
       } catch (error) {
         if (isCurrent(requestedOn)) {
-          proxyWindows = [];
           proxyError = error instanceof Refusal && error.detail.code === 'unknown_method'
             ? undefined : 'Could not read CLI Proxy metrics from Oh My CPA.';
         }
@@ -356,8 +355,8 @@
     };
 
     function refreshPassedWindows() {
-      if (!active || !subscriptions.connected || !['Subscriptions', 'Vigor'].includes(activeTab) || !readUsage) return;
-      for (const { driver, subscriptions: accounts, error } of subscriptionView.listing?.drivers ?? []) {
+      if (!active || !subscriptions.connected || activeTab !== 'Vigor' || !readUsage) return;
+      for (const { driver, subscriptions: accounts, error } of subscriptionsWithScores?.drivers ?? []) {
         if (error) continue;
         for (const account of accounts ?? []) {
           if (!canRefreshSubscriptionUsage(driver, account)) continue;
@@ -386,8 +385,8 @@
     function refreshWindows() {
       if (waitingForPi) return;
       refreshPassedWindows();
-      if (!active || !subscriptions.connected || !['Subscriptions', 'Vigor'].includes(activeTab) || !readUsage) return;
-      for (const { driver, subscriptions: accounts, error } of subscriptionView.listing?.drivers ?? []) {
+      if (!active || !subscriptions.connected || activeTab !== 'Vigor' || !readUsage) return;
+      for (const { driver, subscriptions: accounts, error } of subscriptionsWithScores?.drivers ?? []) {
         if (error) continue;
         for (const account of accounts ?? []) {
           if (!canStartWindow(driver, account)) continue;
