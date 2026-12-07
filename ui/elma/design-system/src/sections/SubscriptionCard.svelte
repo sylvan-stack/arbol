@@ -6,8 +6,8 @@
   import {
     defaultSubscriptionUserScore, formatSubscriptionCardTime, isSubscriptionUserScore, sortAllowanceWindows,
     subscriptionKey, subscriptionName, subscriptionProviderOrder, subscriptionVendor,
-    type EstimatedTokenCost, type OpenSubscriptionUsage, type RenameSubscription,
-    type SubscriptionAvailability, type SubscriptionPrice, type SubscriptionRecord, type SubscriptionView,
+    type OpenSubscriptionUsage, type RenameSubscription,
+    type SubscriptionAvailability, type SubscriptionRecord, type SubscriptionView,
   } from './seqoya-subscriptions';
 
   let { driver, subscription, view, availability, onOpenUsage, onRename }: {
@@ -32,29 +32,12 @@
   const key = $derived(subscriptionKey(driver, subscription.id));
   const name = $derived(subscriptionName(driver, subscription));
   const metrics = $derived(subscription.metrics);
-  const price = $derived(metrics?.price);
-  const tokenCost = $derived(metrics?.estimatedTokenCost);
-  const defaultModel = $derived(subscription.modelLabels?.[0]);
   const resets = $derived(metrics?.limitResets);
   const payAsYouGo = $derived(driver === 'pi' && ['deepseek', 'minimax'].includes(subscription.family));
   const provider = $derived(subscriptionProviderOrder.has(subscriptionKey(driver, subscription.family))
     ? subscriptionVendor(driver, subscription.family) : undefined);
 
   const request = $derived(view.usageRequests?.[key]);
-
-  function formatPrice(value: SubscriptionPrice): string {
-    const amount = new Intl.NumberFormat(undefined, {
-      style: 'currency', currency: value.currency, minimumFractionDigits: 0,
-    }).format(value.amount);
-    const period = value.months === 1 ? 'month' : value.months === 12 ? 'year' : value.months + ' months';
-    return amount + ' / ' + period;
-  }
-
-  function formatCost(cost: EstimatedTokenCost): string {
-    return new Intl.NumberFormat(undefined, {
-      style: 'currency', currency: cost.currency, maximumSignificantDigits: 3,
-    }).format(cost.perMillion);
-  }
 
   async function editUserScore(event: MouseEvent) {
     if (!event.altKey && event.detail !== 0) return;
@@ -149,17 +132,6 @@
     {/if}
 
     {#each metrics?.issues ?? [] as issue}<p class="small warning">{issue}</p>{/each}
-    {#if provider && onOpenUsage && !availability}
-      <div class="row usage-actions">
-        <Button label={view.usageOpening === key ? 'Verifying and opening…' : 'Open in ' + provider} tone="ghost" busy={view.usageOpening === key}
-          disabled={!view.connected || (!!view.usageOpening && view.usageOpening !== key)}
-          onclick={() => onOpenUsage?.(driver, subscription.id)} />
-      </div>
-    {/if}
-    {#if provider && view.usageOpened?.key === key && view.usageOpened.createdAt === subscription.createdAt
-      && view.usageOpened.family === subscription.family && subscription.state === 'signed_in'}
-      <p class="small muted" role="status">Opened in Arbol Browser.</p>
-    {/if}
     {#if subscription.family === 'deepseek' && subscription.lastUsage?.extra?.apiAvailable === false}
       <p class="small warning">The balance is insufficient for API calls.</p>
     {/if}
@@ -167,25 +139,6 @@
     {#if view.usageLinkErrors?.[key]}<p class="small warning" role="status">{view.usageLinkErrors[key]}</p>{/if}
 
     <div class="subscription-footer stack">
-      <dl class="metrics">
-        <dt>Subscription price</dt>
-        <dd title={price?.label}>
-          {#if payAsYouGo}
-            Pay as you go
-          {:else if price}
-            {formatPrice(price)} <span class="small muted">· {price.source === 'list' ? 'list price' : 'paid'}</span>
-          {:else}
-            Price or period unknown
-          {/if}
-        </dd>
-        <dt>Estimated token cost</dt>
-        <dd title={tokenCost?.basis}>
-          {tokenCost ? '≈ ' + formatCost(tokenCost) + ' / 1M tokens' : metrics?.tokenCostUnavailableReason ?? 'Pricing evidence missing'}
-        </dd>
-        <dt>Performance</dt>
-        <dd title={defaultModel?.model}>{defaultModel?.performance ?? 'Not rated'}</dd>
-      </dl>
-
       {#if !payAsYouGo && !metrics?.balance && (view.saveUserScore || subscription.userScore !== undefined)}
         <dl class="metrics user-score">
           <dt>User score</dt>
@@ -231,6 +184,17 @@
           {/if}
         </div>
       {/if}
+      {#if provider && onOpenUsage && !availability}
+        <div class="row usage-actions">
+          <Button label={view.usageOpening === key ? 'Verifying and opening…' : 'Open in ' + provider} tone="ghost" busy={view.usageOpening === key}
+            disabled={!view.connected || (!!view.usageOpening && view.usageOpening !== key)}
+            onclick={() => onOpenUsage?.(driver, subscription.id)} />
+        </div>
+      {/if}
+      {#if provider && view.usageOpened?.key === key && view.usageOpened.createdAt === subscription.createdAt
+        && view.usageOpened.family === subscription.family && subscription.state === 'signed_in'}
+        <p class="small muted" role="status">Opened in Arbol Browser.</p>
+      {/if}
     </div>
   {/if}
 </li>
@@ -245,7 +209,8 @@
   @media (hover: none) { .edit-name { opacity: 1; } }
   .usage-actions { flex-wrap: wrap; }
   .subscription-footer { margin-top: auto; border-top: 1px solid var(--border); padding-top: 12px; }
-  .reset-section { gap: 8px; border-top: 1px solid var(--border); padding-top: 12px; }
+  .subscription-footer:not(:has(*)) { display: none; }
+  .reset-section { gap: 8px; }
   .metrics { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 6px 16px; margin: 0; }
   .metrics dt { color: var(--muted); }
   .metrics dd { margin: 0; text-align: end; font-variant-numeric: tabular-nums; }

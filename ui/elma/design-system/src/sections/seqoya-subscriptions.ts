@@ -156,6 +156,25 @@ export function allowanceWindowLabel(window: SubscriptionWindow): string {
   return { '5h': '5 hours', week: '7 days', month: 'a month', other: 'other' }[allowanceWindowType(window)];
 }
 
+/** Compact window length for the allowance clock: 5h, 7d or 1mo. */
+export function allowanceLengthLabel(window: SubscriptionWindow): string {
+  const minutes = window.windowMinutes;
+  if (allowanceWindowType(window) === 'month') return '1mo';
+  if (minutes === undefined || !Number.isFinite(minutes) || minutes <= 0) return '—';
+  if (minutes % 1440 === 0) return minutes / 1440 + 'd';
+  if (minutes < 60) return Math.round(minutes) + 'm';
+  return Math.round(minutes / 60) + 'h';
+}
+
+/** Share of the window's time still ahead, from 0 to 1; unknown before a reading or while a window waits. */
+export function allowanceTimeLeftShare(window: SubscriptionWindow): number | undefined {
+  if (window.next === 'awaitingRenewal' || window.pendingStart) return undefined;
+  const total = window.windowMinutes;
+  const left = window.remainingMinutes;
+  if (total === undefined || !(total > 0) || left === undefined || !Number.isFinite(left)) return undefined;
+  return Math.min(1, Math.max(0, left / total));
+}
+
 export function sortAllowanceWindows(windows: readonly SubscriptionWindow[]): SubscriptionWindow[] {
   const rank = { '5h': 0, week: 1, month: 2, other: 3 };
   return [...windows].sort((a, b) => rank[allowanceWindowType(a)] - rank[allowanceWindowType(b)]
