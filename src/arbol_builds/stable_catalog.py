@@ -37,6 +37,7 @@ DESCRIPTIONS = {
     "arbol-browser": "Arbol Browser",
     "arbol-builder-manager": "Arbol Builder Manager",
     "arbol-classifier": "Arbol classifier",
+    "arbol-antigravity-driver": "Antigravity Driver",
     "arbol-claude-driver": "Claude Driver",
     "arbol-codex-driver": "Codex Driver",
     "arbol-pi-driver": "Pi Driver",
