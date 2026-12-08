@@ -1,24 +1,27 @@
-"""Private temporary output for Arbol builds and exact-candidate promotion."""
+"""Private temporary output for Arbol builds and exact-candidate promotion.
 
-import asyncio
+A new run is a registered workspace (workspaces.py). Runs of the two earlier layouts under ~/Builds stay
+readable while candidates and transactions made there remain. The cleaner is cleanup.py.
+"""
+
 import fcntl
 import os
 import re
 import stat
 import subprocess
-import tempfile
 import time
 from collections.abc import Iterator
-from contextlib import contextmanager, suppress
+from contextlib import contextmanager
 from pathlib import Path
 
-from arbol_installation.build_output import attached_paths, contains_path, remove_run
+from arbol_installation.build_output import attached_paths, save_evidence
 from arbol_installation.paths import apps_directory, launcher_directory, legacy_aliases, legacy_launchers
+
+from . import workspaces
 
 DIRECTORY = "arbol-candidates"
 RUN_NAME = re.compile(r"candidate-[a-z0-9_]{8}")
 LEGACY_NAME = re.compile(r"forester-[a-z0-9_]{8}")
-COMPONENT_DIR = re.compile(r"[a-z][a-z0-9-]*")
 LEASE = "use.lock"
 RETENTION_SECONDS = 60 * 60
 
@@ -31,9 +34,15 @@ def private_directory(path: Path) -> None:
 
 
 def managed_run(run: Path, component: str, home: Path) -> bool:
-    """Return whether a physically validated run uses Arbol's current layout."""
+    """Return whether a physically validated run carries Arbol's own lease, in a workspace or the earlier layout."""
     root = home / "Builds"
     slug = component.replace("/", "-")
+    record = workspaces.registered(home, run)
+    if record is not None:
+        if record.component != component:
+            raise ValueError("The managed run belongs to another component.")
+        private_directory(run)
+        return True
     owned = run.parent == root / DIRECTORY / slug and RUN_NAME.fullmatch(run.name) is not None
     legacy = run.parent == root / "sylvan-stack" / slug and LEGACY_NAME.fullmatch(run.name) is not None
     if not (owned or legacy):
@@ -43,17 +52,40 @@ def managed_run(run: Path, component: str, home: Path) -> bool:
 
 
 def allocate_run(home: Path, component: str) -> Path:
-    root = home / "Builds"
-    directory = root / DIRECTORY
-    parent = directory / component.replace("/", "-")
-    for path in (root, directory, parent):
-        path.mkdir(mode=0o700, exist_ok=True)
-        private_directory(path)
-    run = Path(tempfile.mkdtemp(prefix="candidate-", dir=parent))
+    run = workspaces.allocate(home, component)
     (run / LEASE).touch(mode=0o600, exist_ok=False)
     for folder in ("registry", "bin"):
         (run / folder).mkdir(mode=0o700)
     return run
+
+
+def archive_build(home: Path, run: Path, component: str, build: str) -> None:
+    """Preserve a completed numbered build's evidence before making scratch eligible."""
+    record = workspaces.registered(home, run)
+    if record is None or record.component != component or not re.fullmatch(r"[1-9a-f][0-9a-f]{0,15}", build):
+        raise ValueError("Cannot preserve evidence for an unregistered or unnumbered Build.")
+    folder = run / "registry" / component / build
+    if folder.resolve(strict=True) != folder:
+        raise ValueError("Cannot preserve evidence through a symlink.")
+    destination = workspaces.state_folder(home)
+    for child in ("evidence", run.name):
+        destination /= child
+        destination.mkdir(mode=0o700, exist_ok=True)
+        private_directory(destination)
+    save_evidence(home, destination / build, folder / "build.json", folder / "build.log")
+    workspaces.finish(home, run, "archived")
+
+
+def run_component(run: Path, home: Path) -> str:
+    """The component a run was allocated for: recorded for a workspace, the parent folder in the earlier layout."""
+    record = workspaces.registered(home, run)
+    return record.component if record is not None else run.parent.name
+
+
+def candidate_runs(home: Path, component: str) -> list[Path]:
+    """Every Arbol-leased run of a component that may still hold a candidate."""
+    legacy = home / "Builds" / DIRECTORY / component.replace("/", "-")
+    return [*workspaces.component_runs(home, component), *sorted(legacy.glob("candidate-*"))]
 
 
 @contextmanager
@@ -72,14 +104,17 @@ def run_lock(path: Path, *, shared: bool = False) -> Iterator[int]:
 
 
 @contextmanager
-def candidate_lease(run: Path, component: str, home: Path, *, building: bool = False) -> Iterator[None]:
+def candidate_lease(run: Path, component: str, home: Path, *, building: bool = False) -> Iterator[int]:
     owned = managed_run(run, component, home)
     name = LEASE if owned else ".forester-lease"
     with run_lock(run / name, shared=not owned) as lease:
+        record = workspaces.registered(home, run)
+        if building and record is not None and record.finished is not None:
+            raise ValueError("A completed workspace cannot be reused for a new build.")
         if owned and not building and time.time() - os.fstat(lease).st_mtime >= RETENTION_SECONDS:
             raise ValueError("The candidate expired. Rebuild the component to prepare a new candidate.")
         try:
-            yield
+            yield lease
         finally:
             if owned and building:
                 os.utime(lease)
@@ -90,6 +125,8 @@ def promotion_run(folder: Path, home: Path) -> Path:
         if registry.name != "registry":
             continue
         run = registry.parent
+        if workspaces.registered(home, run) is not None:
+            return run
         if run.parent.parent in (home / "Builds" / DIRECTORY, home / "Builds" / "sylvan-stack"):
             return run
     raise ValueError("Expected a numbered Build inside a managed Arbol candidate run.")
@@ -113,31 +150,3 @@ def open_build_paths(home: Path) -> set[Path]:
                       home / "Applications"):
         paths.update(entry.resolve() for entry in directory.glob("*") if entry.is_symlink())
     return paths
-
-
-def clean_candidates(home: Path) -> list[str]:
-    root = home / "Builds" / DIRECTORY
-    if not os.path.lexists(root):
-        return []
-    private_directory(root)
-    expired = time.time() - RETENTION_SECONDS
-    removed = []
-    active_paths = None
-    for parent in root.iterdir():
-        if not COMPONENT_DIR.fullmatch(parent.name) or parent.is_symlink() or not parent.is_dir():
-            continue
-        private_directory(parent)
-        for run in parent.iterdir():
-            if not RUN_NAME.fullmatch(run.name) or run.is_symlink() or not run.is_dir():
-                continue
-            with suppress(BlockingIOError, FileNotFoundError):
-                private_directory(run)
-                with run_lock(run / LEASE) as lease:
-                    if os.fstat(lease).st_mtime > expired:
-                        continue
-                    if active_paths is None:
-                        active_paths = open_build_paths(home)
-                    if not contains_path(run, active_paths):
-                        asyncio.run(remove_run(run, run.lstat()))
-                        removed.append(str(run))
-    return removed

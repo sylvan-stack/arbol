@@ -16,8 +16,15 @@ from arbol_installation.paths import build_registry
 from .candidates import allocate_run, candidate_lease
 from .config import NATIVE_APPLICATIONS, Locations, component_name, default_repository
 from .driver_admission import COMPONENTS as DRIVERS
-from .promotion import (BROWSER, check_candidate, check_installed_compatibility, install_app,
-                        install_browser, install_tools, stable_lock)
+from .promotion import (
+    BROWSER,
+    check_candidate,
+    check_installed_compatibility,
+    install_app,
+    install_browser,
+    install_tools,
+    stable_lock,
+)
 from .service import Stop, build_component, check_stable_source, now
 from .stable_catalog import refresh
 
@@ -113,6 +120,7 @@ def git(root: Path, *args: str) -> str:
 
 def release(component: str, values: dict[str, str]) -> dict:
     from arbol_installation.paths import prepare_private
+
     from .promotion import LEGACY_UNITS
     component_name(component)
     if component not in {*LEGACY_UNITS, BROWSER}:

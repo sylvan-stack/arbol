@@ -264,7 +264,8 @@ def _refresh(home: Path, registries: Path) -> Path:
         for build, failure in deployment_failures(arbol_registry, component).items():
             if row := rows.get((component, build)):
                 row["deploymentFailure"] = failure
-    from .driver_admission import COMPONENTS as drivers, read
+    from .driver_admission import COMPONENTS as drivers
+    from .driver_admission import read
     from .release_activation import browser_rows, driver_rows, native_rows
 
     selected = {component: build for (component, build), row in rows.items() if row['current']}

@@ -76,6 +76,12 @@ def tool_state(tool: str, home: Path | None = None) -> Path:
     return installation_root(home) / "state" / tool
 
 
+def build_workspaces(home: Path | None = None) -> Path:
+    """The disposable Build workspaces: scratch output outside the installation, one private folder per run.
+    Nothing installed resolves through it; arbol-builds registers each run before use and reclaims it."""
+    return _account(home) / "Library/Caches/arbol-builds/workspaces"
+
+
 def apps_directory(home: Path | None = None) -> Path:
     return installation_root(home) / "apps"
 

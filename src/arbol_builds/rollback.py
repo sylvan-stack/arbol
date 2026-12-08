@@ -23,7 +23,7 @@ from arbol_installation.paths import (
 )
 
 from .browser_rollback import browser_route, recover_browser_rollback, restore_browser, signed_launcher
-from .candidates import DIRECTORY, candidate_lease
+from .candidates import candidate_lease, candidate_runs
 from .config import NATIVE_APPLICATIONS, load_json, native_bundles
 from .driver_process import matches, process_identity
 from .launcher import BUILD_PATTERN, Record, deployment_failure, deployment_failures, executable_entry, layout_fits
@@ -146,8 +146,7 @@ def native_restore_folder(home: Path, component: str, record: Record, guards: Ex
     if all((archive / name).is_dir() for name in names):
         verify_bundles(archive, component, build, exact=False)
         return archive
-    root = home / "Builds" / DIRECTORY / component
-    for run in root.glob("candidate-*"):
+    for run in candidate_runs(home, component):
         candidate = run / "registry" / component / build
         if not all((candidate / name).is_dir() for name in names):
             continue

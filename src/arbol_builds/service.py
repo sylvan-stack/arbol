@@ -584,6 +584,8 @@ class Stop:
     """Set by SIGINT or SIGTERM during a build: the running command's process group is stopped."""
 
     def __init__(self, *, check_group_exit: bool = False) -> None:
+        self.workspace: Path | None = None
+        self.lease: int | None = None
         self.requested = False
         self.group: int | None = None
         self.at = 0.0
@@ -628,9 +630,12 @@ def command(text: str, repo: str, folder: str, number: str, log: int, stop: Stop
         os.write(log, b"Exit: SIGTERM (stopped by caller)\n")
         return False
     env = {**os.environ, "ARBOL_BUILD_DIR": folder, "ARBOL_BUILD_NUMBER": number}
+    if stop.workspace is not None:
+        env["BUILD_DIR"] = str(stop.workspace)
     try:
         child = subprocess.Popen(["/bin/sh", "-c", text], cwd=repo, env=env, stdin=subprocess.DEVNULL,
-                                 stdout=log, stderr=log, start_new_session=True, preexec_fn=default_signals)
+                                 stdout=log, stderr=log, start_new_session=True, preexec_fn=default_signals,
+                                 pass_fds=(stop.lease,) if stop.lease is not None else ())
     except (OSError, ValueError) as error:
         os.write(log, f"Command could not start: {error}\n".encode("utf-8", "replace"))
         return False
