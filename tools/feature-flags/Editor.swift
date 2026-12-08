@@ -1,12 +1,154 @@
-import SwiftUI
 import AppKit
+import SwiftUI
+
+private struct RestrictionGroup: Identifiable {
+    enum Hook: String {
+        case all = "All Forester hooks"
+        case preToolUse = "PreToolUse"
+        case postToolUse = "PostToolUse"
+        case userPromptSubmit = "UserPromptSubmit"
+        case stop = "Stop"
+    }
+
+    struct Rule: Identifiable {
+        let id: String
+        let label: String
+        let detail: String
+        let fallback: () -> Bool
+        var previousGroupKeys: [String] = []
+        var hooks: [Hook] = []
+    }
+
+    let id: String
+    let label: String
+    let rules: [Rule]
+
+    var modeKey: String { id + "__group_override" }
+    static let temporaryOutline = Rule(id: "arbol_builds__temporary_outline", label: "Show temporary Build outline",
+                                       detail: "Outlines preview and candidate windows in orange.",
+                                       fallback: { true })
+    static let builds = Self(id: "arbol_builds", label: "Builds", rules: [temporaryOutline])
+
+    private static let oldCueCards = "agent_policy__cue_cards"
+    private static let oldNativeLaunches = "agent_policy__native_launches"
+    private static let oldEditing = "agent_policy__editing"
+    static let forester = Self(id: "agent_policy__forester", label: "Forester", rules: [
+        .init(id: "agent_policy__forester__run", label: "Run Forester",
+              detail: "Runs automatic checks and prepares Cue Cards. Session and prompt tracking continue when paused.",
+              fallback: { true }, hooks: [.preToolUse, .postToolUse, .userPromptSubmit, .stop]),
+        .init(id: "agent_policy__forester__feed", label: "Publish Forester Feed",
+              detail: "Publishes new Feed posts. Ledger recording and existing posts stay available when paused.",
+              fallback: { true }, hooks: [.all]),
+        .init(id: oldEditing + "__require_intention", label: "Require an open Intention",
+              detail: "Checks booked edits before they run and reports shell changes outside the Intention.", fallback: { true },
+              previousGroupKeys: [oldEditing + "__group_override"], hooks: [.preToolUse, .postToolUse]),
+        .init(id: oldNativeLaunches + "__require_app_request", label: "Require request to launch Arbol apps",
+              detail: "Requires an owner request before launching Elma, Seqoya, or Willo.",
+              fallback: { true }, previousGroupKeys: [oldNativeLaunches + "__group_override"], hooks: [.preToolUse]),
+        .init(id: oldNativeLaunches + "__require_browser_test_request", label: "Require request to run Browser native tests",
+              detail: "Requires an owner request before running a Browser native test or smoke check.",
+              fallback: { true }, previousGroupKeys: [oldNativeLaunches + "__group_override"], hooks: [.preToolUse]),
+        .init(id: oldCueCards + "__delivery", label: "Deliver Cue Cards",
+              detail: "Adds matching Cue Cards when a prompt is submitted.", fallback: deliveryDefault,
+              previousGroupKeys: [oldCueCards + "__group_override"], hooks: [.userPromptSubmit]),
+        .init(id: oldCueCards + "__stop_on_unread", label: "Require reading before finishing",
+              detail: "Pauses turn completion once when required Cue Card material is unread.", fallback: unreadStopDefault,
+              previousGroupKeys: [oldCueCards + "__group_override", oldCueCards], hooks: [.stop]),
+        .init(id: "agent_policy__forester__interrupt_kimi_shell_reports", label: "Interrupt Kimi for shell reports",
+              detail: "Queues shell reports and pauses Kimi’s next tool call or turn completion to deliver them.",
+              fallback: { true }, hooks: [.preToolUse, .postToolUse, .stop])
+    ])
+
+    private static let systemInstructionsKey = "agent_policy__system_instructions"
+    static let systemInstructions = Self(id: systemInstructionsKey, label: "System Instructions", rules: [
+        .init(id: systemInstructionsKey + "__require_validation_summary", label: "Require a validation summary",
+              detail: "Asks Steady agents to report checks and results after changing code.",
+              fallback: { false }),
+        .init(id: systemInstructionsKey + "__state_assumptions", label: "Require consequential assumptions to be stated",
+              detail: "Asks Steady agents to state consequential assumptions in their final response.",
+              fallback: { false }),
+        .init(id: systemInstructionsKey + "__require_dependency_approval", label: "Require approval for new dependencies",
+              detail: "Requires owner approval before Steady agents add a runtime dependency.",
+              fallback: { false }),
+        .init(id: systemInstructionsKey + "__require_migration_rollback", label: "Require a rollback plan for migrations",
+              detail: "Asks Steady agents to explain recovery before applying a schema or data migration.",
+              fallback: { false })
+    ])
+
+    static let all = [forester, systemInstructions, builds]
+    static let keys: Set<String> = {
+        let current = all.flatMap { group in [group.id, group.modeKey] + group.rules.map(\.id) }
+        let previous = [oldCueCards, oldNativeLaunches, oldEditing].flatMap { key in
+            [key, key + "__group_override", key + "__last_position"]
+        }
+        return Set(current + previous)
+    }()
+
+    private static var cueSettingsFolder: URL {
+        let root = ProcessInfo.processInfo.environment["FORESTER_ROOT"].flatMap { path in
+            path.isEmpty ? nil : URL(fileURLWithPath: path, isDirectory: true)
+        } ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Artifacts/forester")
+        return root.appendingPathComponent("cues", isDirectory: true)
+    }
+
+    private static func unreadStopDefault() -> Bool {
+        struct Setting: Decodable { let enabled: Bool }
+        let file = cueSettingsFolder.appendingPathComponent("unread-stop.json")
+        do {
+            return try JSONDecoder().decode(Setting.self, from: Data(contentsOf: file)).enabled
+        } catch let error as CocoaError where error.code == .fileReadNoSuchFile {
+            return true
+        } catch {
+            return false
+        }
+    }
+
+    private static func deliveryDefault() -> Bool {
+        struct Setting: Decodable { let mode: String }
+        let file = cueSettingsFolder.appendingPathComponent("mode.json")
+        do {
+            return try JSONDecoder().decode(Setting.self, from: Data(contentsOf: file)).mode == "on"
+        } catch let error as CocoaError where error.code == .fileReadNoSuchFile {
+            return true
+        } catch {
+            return false
+        }
+    }
+}
+
+private enum GroupMode: String, CaseIterable {
+    case off = "Off"
+    case individual = "Individual"
+    case on = "On"
+
+    init(_ forcedValue: Bool?) {
+        switch forcedValue {
+        case true?: self = .on
+        case false?: self = .off
+        case nil: self = .individual
+        }
+    }
+
+    var forcedValue: Bool? {
+        switch self {
+        case .off: false
+        case .individual: nil
+        case .on: true
+        }
+    }
+}
 
 @MainActor
 final class Editor: ObservableObject {
-    let profile: Profile
+    private let profile: Profile
     @Published private(set) var snapshot: Profile.Snapshot?
+    @Published private(set) var relayStatus: DeckTalkRelay.Status?
+    @Published private(set) var relayBusy = false
+    @Published private(set) var relayError: String?
     @Published var error: String?
     @Published var draft = ""
+    @Published var adding = false
+    private var defaults: [String: Bool] = [:]
 
     init(_ profile: Profile) {
         self.profile = profile
@@ -14,12 +156,56 @@ final class Editor: ObservableObject {
     }
 
     func reload() {
+        defaults = Dictionary(uniqueKeysWithValues: RestrictionGroup.all.flatMap { group in
+            group.rules.map { ($0.id, $0.fallback()) }
+        })
         do {
             snapshot = try profile.read()
             error = nil
         } catch {
             snapshot = nil
             self.error = error.localizedDescription
+        }
+        refreshRelay()
+    }
+
+    var relayEditable: Bool { relayStatus != nil && !relayBusy }
+
+    var relayDetail: String {
+        let purpose = "Forwards Forester Feed posts to the Stream Deck."
+        let status = relayStatus?.detail
+            ?? (relayBusy ? "Checking macOS relay status…" : "Relay status unavailable.")
+        return [purpose, status, relayError].compactMap { $0 }.joined(separator: " ")
+    }
+
+    var relaySetting: Binding<Bool> {
+        Binding {
+            self.relayStatus?.loaded ?? false
+        } set: { enabled in
+            guard self.relayEditable else { return }
+            self.refreshRelay(setting: enabled)
+        }
+    }
+
+    func refreshRelay(setting: Bool? = nil) {
+        guard !relayBusy else { return }
+        relayBusy = true
+        relayError = nil
+        Task {
+            defer { relayBusy = false }
+            do {
+                relayStatus = try await Task.detached {
+                    if let setting { return try DeckTalkRelay.setEnabled(setting) }
+                    return try DeckTalkRelay.status()
+                }.value
+            } catch {
+                relayError = error.localizedDescription
+                if setting != nil {
+                    relayStatus = await Task.detached { try? DeckTalkRelay.status() }.value
+                } else {
+                    relayStatus = nil
+                }
+            }
         }
     }
 
@@ -28,11 +214,12 @@ final class Editor: ObservableObject {
         if !Flag.valid(draft) {
             return "Start with a lowercase letter. Use up to 64 letters, digits, hyphens or underscores."
         }
+        if RestrictionGroup.keys.contains(draft) { return "This key is managed in its restriction group." }
         if snapshot?.values[draft] != nil { return "This key already exists." }
         return nil
     }
 
-    private func edit(_ change: (inout Profile.Values) throws -> Void) -> Bool {
+    private func edit(_ change: (inout Profile.Values) -> Void) -> Bool {
         guard let snapshot else { return false }
         do {
             self.snapshot = try profile.update(snapshot, change: change)
@@ -46,7 +233,10 @@ final class Editor: ObservableObject {
 
     func add() {
         guard !draft.isEmpty, validation == nil else { return }
-        if edit({ $0[draft] = ["enabled": false] }) { draft = "" }
+        if edit({ $0[draft] = ["enabled": false] }) {
+            draft = ""
+            adding = false
+        }
     }
 
     func set(_ flag: Flag, enabled: Bool) {
@@ -56,60 +246,282 @@ final class Editor: ObservableObject {
     func remove(_ flag: Flag) {
         _ = edit { $0.removeValue(forKey: flag.id) }
     }
+
+    private func enabled(_ rule: RestrictionGroup.Rule, values: Profile.Values) -> Bool {
+        for key in [rule.id] + rule.previousGroupKeys {
+            if let value = values[key]?["enabled"] as? Bool { return value }
+        }
+        return defaults[rule.id, default: false]
+    }
+
+    var temporaryOutlineEnabled: Bool {
+        let values = snapshot?.values ?? [:]
+        return (values[RestrictionGroup.builds.modeKey]?["enabled"] as? Bool)
+            ?? enabled(RestrictionGroup.temporaryOutline, values: values)
+    }
+
+    fileprivate func mode(for group: RestrictionGroup) -> Binding<GroupMode> {
+        Binding {
+            GroupMode(self.snapshot?.values[group.modeKey]?["enabled"] as? Bool)
+        } set: { mode in
+            _ = self.edit { values in
+                if let enabled = mode.forcedValue {
+                    values[group.modeKey, default: [:]]["enabled"] = enabled
+                } else {
+                    values.removeValue(forKey: group.modeKey)
+                }
+            }
+        }
+    }
+
+    fileprivate func setting(_ rule: RestrictionGroup.Rule) -> Binding<Bool> {
+        Binding {
+            self.enabled(rule, values: self.snapshot?.values ?? [:])
+        } set: { enabled in
+            _ = self.edit { values in
+                values[rule.id, default: [:]]["enabled"] = enabled
+            }
+        }
+    }
+
 }
 
 struct FlagWindow: View {
+    static let preferredWidth: CGFloat = 520
+    private static let titleHeight: CGFloat = 40
+
     @ObservedObject var editor: Editor
+    let isTemporary: Bool
     @State private var removing: Flag?
+    @State private var hoveredFlag: String?
+    @State private var rowsHeight: CGFloat = 0
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            HStack(alignment: .firstTextBaseline) {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text("Feature flags").font(.largeTitle.bold())
-                    Text(editor.profile.url.path).font(.caption.monospaced())
-                        .foregroundStyle(.secondary).textSelection(.enabled)
+        VStack(spacing: 0) {
+            Text("Arbol Flags")
+                .font(.system(size: 14, weight: .semibold))
+                .frame(maxWidth: .infinity, minHeight: Self.titleHeight)
+                .allowsHitTesting(false)
+                .background(WindowDragArea())
+
+            ScrollView {
+                VStack(alignment: .leading, spacing: 5) {
+                    if editor.snapshot != nil {
+                        ForEach(RestrictionGroup.all) { group in
+                            groupRows(group)
+                        }
+                    }
+                    relayRows
+                    if let snapshot = editor.snapshot {
+                        ForEach(snapshot.flags.filter { !RestrictionGroup.keys.contains($0.id) }) { flag in
+                            additionalFlagRow(flag)
+                        }
+                    }
                 }
-                Spacer()
-                Button { editor.reload() } label: { Label("Reload", systemImage: "arrow.clockwise") }
-                    .keyboardShortcut("r")
+                .padding(.horizontal, 20)
+                .padding(.vertical, 8)
+                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { rowsHeight = $0 }
             }
-            if let error = editor.error {
-                Label(error, systemImage: "exclamationmark.triangle")
-                    .foregroundStyle(.primary).textSelection(.enabled)
+            .scrollBounceBehavior(.basedOnSize)
+        }
+        .frame(minWidth: 350, minHeight: 145)
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            editor.refreshRelay()
+        }
+        .ignoresSafeArea(.container, edges: .top)
+        .background(FlagWindowSizing(preferredSize: NSSize(
+            width: Self.preferredWidth, height: max(180, Self.titleHeight + rowsHeight)
+        )))
+        .overlay {
+            if isTemporary && editor.temporaryOutlineEnabled {
+                Rectangle().strokeBorder(Color(nsColor: .systemOrange), lineWidth: 3)
+                    .ignoresSafeArea(.container, edges: .top)
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
             }
-            if let snapshot = editor.snapshot {
-                if snapshot.values.isEmpty {
-                    ContentUnavailableView("No flags yet", systemImage: "flag",
-                                           description: Text("Add a key below to create your first flag."))
-                } else {
-                    List(snapshot.flags) { flag in
-                        HStack(spacing: 18) {
-                            Toggle(isOn: Binding(get: { flag.enabled }, set: { editor.set(flag, enabled: $0) })) {
-                                Text(flag.id).font(.body.monospaced()).textSelection(.enabled)
-                            }.toggleStyle(.switch)
-                            Button { removing = flag } label: { Image(systemName: "trash") }
-                                .buttonStyle(.borderless)
-                                .accessibilityLabel("Remove \(flag.id)").help("Remove flag")
-                        }.padding(.vertical, 4)
-                    }.listStyle(.bordered)
+        }
+        .overlayPreferenceValue(HoveredFlagBounds.self) { anchor in
+            if let anchor, let key = hoveredFlag {
+                GeometryReader { geometry in
+                    flagKey(key, under: geometry[anchor], in: geometry.size)
                 }
-                Spacer(minLength: 0)
-                Divider()
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+            }
+        }
+        .sheet(isPresented: $editor.adding) {
+            VStack(alignment: .leading, spacing: 12) {
+                Text("New flag").font(.headline)
+                TextField("Flag key", text: $editor.draft)
+                if let problem = editor.validation ?? editor.error {
+                    Text(problem).foregroundStyle(.secondary)
+                }
                 HStack {
-                    TextField("New flag key", text: $editor.draft).onSubmit { editor.add() }
-                    Button("Add flag") { editor.add() }
+                    Spacer()
+                    Button("Cancel", role: .cancel) { editor.adding = false }
+                    Button("Add") { editor.add() }
+                        .keyboardShortcut(.defaultAction)
                         .disabled(editor.draft.isEmpty || editor.validation != nil)
                 }
-                Text(editor.validation ?? "New flags start off. Changes save to the profile immediately.")
-                    .font(.caption).foregroundStyle(.secondary)
-            } else { Spacer() }
+            }
+            .padding(20)
+            .frame(width: 350)
         }
-        .padding(22).frame(minWidth: 520, minHeight: 320)
+        .alert("Arbol Flags", isPresented: Binding(
+            get: { editor.error != nil && !editor.adding },
+            set: { if !$0 { editor.error = nil } }
+        )) {
+            Button("OK", role: .cancel) {}
+        } message: { Text(editor.error ?? "") }
         .alert("Remove flag?", isPresented: Binding(get: { removing != nil },
             set: { if !$0 { removing = nil } }), presenting: removing) { flag in
                 Button("Cancel", role: .cancel) {}
                 Button("Remove", role: .destructive) { editor.remove(flag) }
             } message: { flag in Text("Remove ‘\(flag.id)’ and its attributes from this profile?") }
+    }
+
+    private func groupRows(_ group: RestrictionGroup) -> some View {
+        let selection = editor.mode(for: group)
+        let dimmed = selection.wrappedValue == .off
+        return VStack(alignment: .leading, spacing: 3) {
+            HStack {
+                Text(group.label).fontWeight(.semibold).accessibilityHidden(true)
+                Spacer()
+                Picker(group.label, selection: selection) {
+                    ForEach(GroupMode.allCases, id: \.self) { mode in
+                        Text(mode.rawValue).tag(mode)
+                    }
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .fixedSize(horizontal: true, vertical: false)
+            }
+            .frame(minHeight: 34)
+
+            ForEach(group.rules) { rule in
+                flagRow(rule.label, key: rule.id, isOn: editor.setting(rule), detail: rule.detail, hooks: rule.hooks)
+                    .saturation(dimmed ? 0 : 1)
+                    .opacity(dimmed ? 0.55 : 1)
+                    .padding(.leading, 17)
+            }
+        }
+    }
+
+    private var relayRows: some View {
+        VStack(alignment: .leading, spacing: 3) {
+            Text("Deck Talk").fontWeight(.semibold)
+                .frame(minHeight: 34)
+                .accessibilityAddTraits(.isHeader)
+            flagRow("Relay Forester Feed", key: DeckTalkRelay.label, isOn: editor.relaySetting,
+                    detail: editor.relayDetail)
+                .disabled(!editor.relayEditable)
+                .padding(.leading, 17)
+        }
+    }
+
+    private func additionalFlagRow(_ flag: Flag) -> some View {
+        let setting = Binding(
+            get: { editor.snapshot?.values[flag.id]?["enabled"] as? Bool ?? false },
+            set: { editor.set(flag, enabled: $0) }
+        )
+        return flagRow(flag.id, key: flag.id, isOn: setting)
+            .contextMenu { Button("Remove…") { removing = flag } }
+    }
+
+    private func flagRow(_ title: String, key: String, isOn: Binding<Bool>, detail: String? = nil,
+                         hooks: [RestrictionGroup.Hook] = []) -> some View {
+        let hookNames = hooks.map(\.rawValue).joined(separator: " · ")
+        return Toggle(isOn: isOn) {
+            VStack(alignment: .leading, spacing: 3) {
+                Text(title)
+                if let detail {
+                    Text(detail).font(.caption).foregroundStyle(.secondary).accessibilityHidden(true)
+                }
+                if !hooks.isEmpty {
+                    Text(hookNames).font(.system(.caption2, design: .monospaced)).foregroundStyle(.secondary)
+                        .accessibilityHidden(true)
+                }
+            }
+            .fixedSize(horizontal: false, vertical: true)
+            .padding(.vertical, detail == nil ? 0 : 5)
+        }
+            .toggleStyle(FlagToggleStyle())
+            .frame(minHeight: 34)
+            .contentShape(Rectangle())
+            .onHover { inside in
+                if inside { hoveredFlag = key }
+                else if hoveredFlag == key { hoveredFlag = nil }
+            }
+            .anchorPreference(key: HoveredFlagBounds.self, value: .bounds) {
+                hoveredFlag == key ? $0 : nil
+            }
+            .accessibilityLabel(title)
+            .accessibilityHint([detail, hooks.isEmpty ? nil : "Forester hooks: \(hookNames).", key]
+                .compactMap { $0 }.joined(separator: " "))
+    }
+
+    private func flagKey(_ key: String, under row: CGRect, in size: CGSize) -> some View {
+        let gap: CGFloat = 4
+        let height: CGFloat = 24
+        let x = row.minX
+        let y = row.maxY + gap + height <= size.height ? row.maxY + gap : row.minY - gap - height
+        return Text(key)
+            .font(.system(.caption, design: .monospaced))
+            .lineLimit(1)
+            .minimumScaleFactor(0.7)
+            .padding(.horizontal, 8)
+            .frame(height: height)
+            .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 5))
+            .shadow(color: .black.opacity(0.17), radius: 5, y: 1)
+            .frame(maxWidth: max(0, size.width - x - 12), alignment: .leading)
+            .offset(x: x, y: y)
+    }
+}
+
+private struct HoveredFlagBounds: PreferenceKey {
+    static let defaultValue: Anchor<CGRect>? = nil
+
+    static func reduce(value: inout Anchor<CGRect>?, nextValue: () -> Anchor<CGRect>?) {
+        value = nextValue() ?? value
+    }
+}
+
+private struct FlagToggleStyle: ToggleStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        Button { configuration.isOn.toggle() } label: {
+            FlagSwitchRow(isOn: configuration.isOn, label: configuration.label)
+        }
+        .buttonStyle(.plain)
+        .accessibilityRepresentation {
+            Toggle(isOn: configuration.$isOn) { configuration.label }.toggleStyle(.switch)
+        }
+    }
+}
+
+private struct FlagSwitchRow<Label: View>: View {
+    let isOn: Bool
+    let label: Label
+
+    var body: some View {
+        HStack {
+            label
+            Spacer()
+            Capsule()
+                .fill(isOn ? Color.green : Color.secondary.opacity(0.25))
+                .frame(width: 38, height: 22)
+                .overlay(alignment: isOn ? .trailing : .leading) {
+                    Circle().fill(.white).frame(width: 16, height: 16).padding(3)
+                }
+        }
+        .contentShape(Rectangle())
+    }
+}
+
+private struct WindowDragArea: NSViewRepresentable {
+    func makeNSView(context: Context) -> NSView { DragView() }
+    func updateNSView(_ view: NSView, context: Context) {}
+
+    private final class DragView: NSView {
+        override func mouseDown(with event: NSEvent) { window?.performDrag(with: event) }
     }
 }

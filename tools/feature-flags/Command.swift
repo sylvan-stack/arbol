@@ -32,6 +32,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate {
 private struct FlagsApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) var delegate
     @StateObject private var editor: Editor
+    private let isTemporary: Bool
 
     init() {
         let args = CommandLine.arguments
@@ -40,11 +41,24 @@ private struct FlagsApp: App {
             ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".arbol")
         let path = args.count == 3 ? URL(fileURLWithPath: (args[2] as NSString).expandingTildeInPath)
             : home.appendingPathComponent("appconfig/Arbol:Local:Features.json")
+        let installed = home.appendingPathComponent("apps/Arbol Flags.app", isDirectory: true)
+        isTemporary = Bundle.main.bundleURL.standardizedFileURL.resolvingSymlinksInPath().path
+            != installed.standardizedFileURL.resolvingSymlinksInPath().path
         _editor = StateObject(wrappedValue: Editor(Profile(url: path.standardizedFileURL)))
     }
 
     var body: some Scene {
-        Window("Arbol Flags", id: "flags") { FlagWindow(editor: editor) }
-            .defaultSize(width: 650, height: 440)
+        Window("Arbol Flags", id: "flags-compact") { FlagWindow(editor: editor, isTemporary: isTemporary) }
+            .windowStyle(.hiddenTitleBar)
+            .defaultSize(width: FlagWindow.preferredWidth, height: 440)
+            .commands {
+                CommandGroup(replacing: .newItem) {
+                    Button("New Flag…") { editor.adding = true }
+                        .keyboardShortcut("n")
+                        .disabled(editor.snapshot == nil)
+                    Button("Reload Profile") { editor.reload() }
+                        .keyboardShortcut("r")
+                }
+            }
     }
 }
