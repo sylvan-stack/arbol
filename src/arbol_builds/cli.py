@@ -44,9 +44,12 @@ from .unused import prune_browser_releases, prune_unused
 
 USAGE = ("arbol-builds build <component> [--repo <folder>] [--release-to <new-evidence-directory>] "
          "[--browser-release <review-commit>] [--check <name>] [--package-only | --stable-candidate] "
-         "| promote <candidate-folder> [--unit-tests] | catalog | maintenance "
+         "| release <component> [--commit <merged-sha>] [--repo <folder>] [--browser-release <review>] "
+         "| activate <component>@<stable-build> --instance <identity> --running-build <build> "
+         "| select-driver <component>@<build> | promote <candidate-folder> [--unit-tests] | catalog | maintenance "
          "| workspace run <component> -- <command> | workspace log <component> <run> "
-         "| cleanup status | cleanup dry-run | cleanup run | cleanup keep <run-directory> --minutes <5-60> | list [<component>] | show <component>[@<build>] "
+         "| cleanup status | cleanup dry-run | cleanup run | cleanup keep <run-directory> --minutes <5-60> "
+         "| list [<component>] | show <component>[@<build>] "
          "| rollback <component>@<build> --reason <text> [--to <build>] [--already-restored] "
          "| withdraw <component>@<build> --reason <text> "
          "| lock <component>@<build> | unlock <component>@<build> | prune <component> --keep <n> | prune --unused "
@@ -143,16 +146,52 @@ def main(args: list[str]) -> int:
         write_all(1, json_line(value))
 
     try:
+        if args[:1] == ['release']:
+            from .component_release import release
+            words, values = options(args[1:], ['--commit', '--repo', '--browser-release'])
+            if len(words) != 1:
+                raise ValueError(USAGE)
+            # Producer tools inherit stderr for progress; reserve stdout for exactly one JSON reply.
+            sys.stdout.flush()
+            saved = os.dup(1)
+            try:
+                os.dup2(2, 1)
+                result = release(words[0], values)
+            finally:
+                sys.stdout.flush()
+                os.dup2(saved, 1)
+                os.close(saved)
+            output(result)
+            return 0
+        if args[:1] in (['activate'], ['select-driver']):
+            activate_instance = args[0] == 'activate'
+            keys = ['--instance', '--running-build'] if activate_instance else []
+            words, values = options(args[1:], keys)
+            if len(words) != 1 or words[0].count('@') != 1 or set(values) != set(keys):
+                raise ValueError(USAGE)
+            component, build = words[0].split('@')
+            if activate_instance:
+                from .release_activation import activate
+                output(activate(Path.home(), component, build, values['--instance'], values['--running-build']))
+            else:
+                from .component_release import select_driver
+                from .stable_catalog import refresh
+                result = select_driver(Path.home(), component, build)
+                refresh(Path.home())
+                output(result)
+            return 0
         if args in (["catalog"], ["maintenance"]):
             from .stable_catalog import refresh
             home = Path.home()
             if args == ["maintenance"]:
                 from .cleanup import sweep
+                from .component_release import retry_driver_selections
                 try:
                     cleaned = sweep(home, dry_run=False)
                 except (OSError, ValueError, subprocess.SubprocessError) as error:
                     cleaned = {"error": str(error)}  # A failed pass must not stop the catalog refresh.
-                output({"removed": cleaned.get("removed", []), "cleanup": cleaned, "catalog": str(refresh(home))})
+                output({"removed": cleaned.get("removed", []), "cleanup": cleaned,
+                        "driverSelections": retry_driver_selections(home), "catalog": str(refresh(home))})
             else:
                 output({"catalog": str(refresh(home))})
             return 0

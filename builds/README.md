@@ -49,15 +49,16 @@ not an extension from the current time. Leases and unresolved usage protect a ru
 regardless of age. An unregistered directory is not disposable just because it
 is under `~/Builds` or has a familiar name.
 
-Use `arbol-builds build <component> --stable-candidate` followed by
-`arbol-builds promote <buildFolder>` to install the exact packaged build
-without running tests. Builder Manager uses the same workflow automatically.
-Backend promotion checks the installed database schema. Driver builds that
-require registered driver-state deployment use that deployment workflow.
-Promotion refreshes `~/.arbol/builds/stable-builds.json` and preserves
-historical entries. Use `arbol-builds catalog` to refresh it on demand.
-The stable macOS installation schedules `arbol-builds maintenance` every
-five minutes to expire temporary runs and refresh the catalog.
+Builder calls `arbol-builds release <component>` to fetch the configured release branch,
+package an exact merged commit and install its numbered output. `--commit` pins a
+particular merged revision. Browser retains its signed image and source review checks.
+Read the structured receipt (`transactionId`, `installedAt`, `selectionState`); installation
+alone does not prove that a running instance switched. Driver registration can precede
+safe cohort selection. Maintenance retries pending guarded selections without forcing
+running work to quit. The catalog reports observed restart needs separately from install
+history. Use the tray for supported instance-specific activation and its impact notice.
+The existing `build --stable-candidate` and `promote` commands remain available for
+explicit candidate workflows. `arbol-builds catalog` refreshes the projection on demand.
 
 Seqoya Lab, Elma Chat and Willo Station are the one component `arbol-app`
 (BLD-0.34). Its Build holds the three bundles. `promote` installs them

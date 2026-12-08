@@ -26,7 +26,6 @@ from arbol_installation.paths import (
 from .candidates import candidate_lease, managed_run, promotion_run, run_component
 from .config import (
     APP,
-    BUILDER_MANAGER,
     NATIVE_APPLICATIONS,
     Locations,
     NativeBundle,
@@ -345,6 +344,8 @@ def install_tools(home: Path, folder: Path, target: Path, record: Record) -> Non
           tempfile.TemporaryDirectory(prefix=".promotion-", dir=target.parent) as record_dir):
         staged = Path(payload_dir) / "payload"
         subprocess.run(["/usr/bin/ditto", folder, staged], check=True)
+        if 'installedAt' in record:
+            record['installedAt'] = now()
         save_unlocked(str(staged), record)
         (staged / "use.lock").touch(mode=0o600, exist_ok=False)
         staged_record = Path(record_dir) / "record"
@@ -450,20 +451,17 @@ def archive_native(home: Path, component: str, number: int) -> None:
 
 def reopen_native(home: Path, component: str, opened: set[str], *, resident: bool,
                   show_builder: bool = False) -> None:
-    """Start again the bundles that an installation closed.
-
-    Seqoya Lab is the resident of the App: it owns the tray and the global shortcuts, so after an installation
-    it starts in the background whether or not it was running."""
+    """Reopen only a bundle that this transaction observed and closed."""
+    del resident, show_builder  # Legacy flags cannot turn installation into a fresh launch.
     for index, path in enumerate(native_bundles(home, component)):
         first = index == 0
-        wanted = str(path) in opened or (first and (
-            (component == APP and resident) or (component == BUILDER_MANAGER and show_builder)))
-        if wanted and path.is_dir():
+        if str(path) in opened and path.is_dir():
             arguments = ["--args", "--background"] if component == APP and first else []
             subprocess.run(["/usr/bin/open", "-g", path, *arguments], check=False)
 
 
-def install_app(home: Path, folder: Path, target: Path, record: Record, *, restore: bool = False) -> set[str]:
+def install_app(home: Path, folder: Path, target: Path, record: Record, *, restore: bool = False,
+                close_running: bool = True) -> set[str]:
     """Replace every installed bundle of a native component with those in `folder`, or leave all as they were.
 
     Returns the installed bundles that were running and were closed for the replacement (BLD-0.34)."""
@@ -490,14 +488,17 @@ def install_app(home: Path, folder: Path, target: Path, record: Record, *, resto
         if not restore:
             stage_record(staged_record, folder, record)
             archive_native(home, component, previous)
-        quit_script = staged[0][0].parent / "close-apps.swift"
-        quit_script.write_text(CLOSE_APPS)
-        print(f"Installing {', '.join(bundle.name for bundle in bundles)}.", flush=True)
-        result = subprocess.run(["/usr/bin/swift", quit_script, *places], stdout=subprocess.PIPE, text=True)
-        previously_open = set(result.stdout.splitlines())
+        previously_open: set[str] = set()
+        close_failed = False
+        if close_running:
+            quit_script = staged[0][0].parent / "close-apps.swift"
+            quit_script.write_text(CLOSE_APPS)
+            result = subprocess.run(["/usr/bin/swift", quit_script, *places], stdout=subprocess.PIPE, text=True)
+            previously_open.update(result.stdout.splitlines())
+            close_failed = bool(result.returncode)
         login = places[0] / "Contents/Resources/install-login"
         try:
-            if result.returncode:
+            if close_failed:
                 raise ValueError(f"{title} could not close cleanly. Close it and retry promotion.")
             for candidate, installed, backup in staged:
                 if installed.exists():
@@ -509,6 +510,9 @@ def install_app(home: Path, folder: Path, target: Path, record: Record, *, resto
             if component == APP:
                 subprocess.run([login], check=True)
             if not restore:
+                if 'installedAt' in record:
+                    record['installedAt'] = now()
+                    save_unlocked(str(staged_record), record)
                 staged_record.rename(target)
         except BaseException:
             # Each bundle goes back on its own, whichever of its two moves had happened.
@@ -517,14 +521,14 @@ def install_app(home: Path, folder: Path, target: Path, record: Record, *, resto
                     installed.rename(candidate)
                 if backup.exists():
                     backup.rename(installed)
-            if component == APP and login.is_file() and not result.returncode:
+            if component == APP and login.is_file() and not close_failed:
                 subprocess.run([login], check=False)
             reopen_native(home, component, previously_open, resident=False)
             raise
         return previously_open
 
 
-def install_browser(home: Path, folder: Path, target: Path, record: Record) -> None:
+def install_browser(home: Path, folder: Path, target: Path, record: Record, *, policy_repo: Path | None = None) -> None:
     from .browser_rollback import archive_launcher
 
     release = folder.parents[2] / f"release-{record['build']}"
@@ -541,13 +545,18 @@ def install_browser(home: Path, folder: Path, target: Path, record: Record) -> N
         stage_record(staged_record, folder, record)
         # The installer follows the current local delivery policy. The image is
         # pinned independently by the reviewed candidate and its signed receipt.
-        repo = Path(default_repository(BROWSER))
+        repo = policy_repo if policy_repo is not None else Path(default_repository(BROWSER))
         archive_launcher(home)
-        subprocess.run(["node", repo / "scripts/install-release.mjs", "install", "--image", image,
+        action = 'install-compatible' if policy_repo is not None and installed_browser_selection(home) else 'install'
+        subprocess.run(["node", repo / "scripts/install-release.mjs", action, "--image", image,
                         "--signed-receipt", receipt], cwd=repo, check=True)
         selection = installed_browser_selection(home)
-        if selection is None or selection["build"] != record["build"]:
-            raise ValueError("The Browser installer did not select this Build.")
+        if (selection is None or selection['build'] != record['build'] or
+                selection['imageSha256'] != production['imageSha256']):
+            raise ValueError('The Browser installer did not select the exact signed image.')
+        if 'installedAt' in record:
+            record['installedAt'] = now()
+            save_unlocked(str(staged_record), record)
         staged_record.rename(target)
 
 

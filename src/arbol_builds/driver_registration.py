@@ -265,7 +265,8 @@ def _with_writers(action: Callable[[], dict[str, Payload]], registry: Path,
 
 
 def register_candidates(folders: list[Path], registry: Path, *,
-                        installed: dict[str, Payload] | None = None, provider: bool = False) -> dict[str, Payload]:
+                        installed: dict[str, Payload] | None = None, provider: bool = False,
+                        leased_run: Path | None = None) -> dict[str, Payload]:
     """Register the fresh packages of Arbol and every Driver, or a subset of the already installed Drivers.
 
     ``provider`` lets the first deployment (DRV-6.28) and the provider
@@ -304,7 +305,8 @@ def register_candidates(folders: list[Path], registry: Path, *,
     with ExitStack() as locks:
         for component, folder in zip(components, ordered, strict=True):
             run = candidates.promotion_run(physical(folder), home)
-            locks.enter_context(candidates.candidate_lease(run, component, home))
+            if run != leased_run:  # The release builder holds this exact run through registration.
+                locks.enter_context(candidates.candidate_lease(run, component, home))
         for component in components:
             private_directory(registry / component)
             locks.enter_context(promotion.stable_lock(home, component))
