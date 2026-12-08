@@ -23,7 +23,7 @@ from arbol_installation.paths import (
     prepare_private,
 )
 
-from .candidates import candidate_lease, managed_run, promotion_run
+from .candidates import candidate_lease, managed_run, promotion_run, run_component
 from .config import (
     APP,
     BUILDER_MANAGER,
@@ -555,7 +555,7 @@ def promote(folder: Path, *, show_builder: bool = False, unit_tests: bool = Fals
     folder = folder.expanduser().absolute()
     home = Path.home()
     run = promotion_run(folder, home)
-    with candidate_lease(run, run.parent.name, home):
+    with candidate_lease(run, run_component(run, home), home):
         return _promote(home, folder, show_builder=show_builder, unit_tests=unit_tests)
 
 

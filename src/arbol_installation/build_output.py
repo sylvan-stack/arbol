@@ -21,6 +21,7 @@ from unicodedata import normalize
 from uuid import uuid4
 
 from .admission import lock
+from .paths import build_workspaces
 
 QUEUE = ".arbol-released"
 SWEEP_LOCK = ".sweep.lock"
@@ -101,8 +102,9 @@ def empty_run(home: Path, run: Path) -> os.stat_result:
 def evidence_destination(home: Path, target: Path) -> Path:
     target = target.expanduser().absolute()
     target = target.parent.resolve(strict=True) / target.name
-    if contains_path(home.resolve() / "Builds", {target}) or os.path.lexists(target):
-        raise ValueError("Choose a new evidence directory outside ~/Builds, with an existing parent.")
+    if (any(contains_path(root, {target}) for root in (home.resolve() / "Builds", build_workspaces(home)))
+            or os.path.lexists(target)):
+        raise ValueError("Choose a new evidence directory outside disposable build output, with an existing parent.")
     return target
 
 
@@ -124,18 +126,21 @@ def save_evidence(home: Path, target: Path, *sources: Path) -> None:
 
 def release_run(home: Path, run: Path, evidence: Path, *, expected: os.stat_result | None = None) -> Path:
     """Hand off one run after its runner has stopped using the directory."""
+    from arbol_builds.cleanup import Inventory
+    from arbol_builds.workspaces import register_release
+
     root = home.resolve() / "Builds"
     run = run.expanduser().absolute()
     report = evidence.expanduser().resolve(strict=True)
-    if not report.is_file() or contains_path(root, {report}):
+    if not report.is_file() or any(contains_path(tree, {report}) for tree in (root, build_workspaces(home))):
         raise ValueError("Save the run's evidence in a regular file outside ~/Builds before release.")
     with open_run(root, run) as (root_fd, parent_fd, run_fd):
         run_info = os.fstat(run_fd)
         if expected is not None and not os.path.samestat(run_info, expected):
             raise ValueError("The runner's original output directory has been replaced.")
         device = os.fstat(root_fd).st_dev
-        if contains_path(run, attached_paths()):
-            raise ValueError("The run has an attached disk image. Release it after the image is detached.")
+        if Inventory(home).uses(run):
+            raise ValueError("The run still has a live or installed consumer; nothing was moved.")
         with suppress(FileExistsError):
             os.mkdir(QUEUE, mode=0o700, dir_fd=root_fd)
         with directory(QUEUE, root_fd, private=True) as queue_fd:
@@ -147,7 +152,10 @@ def release_run(home: Path, run: Path, evidence: Path, *, expected: os.stat_resu
             name = uuid4().hex
             os.utime(run_fd)
             os.rename(run.name, name, src_dir_fd=parent_fd, dst_dir_fd=queue_fd)
-    return root / QUEUE / name
+    queued = root / QUEUE / name
+
+    register_release(home, queued, run_info, report)
+    return queued
 
 
 async def remove_on_device(path: Path) -> bool:
