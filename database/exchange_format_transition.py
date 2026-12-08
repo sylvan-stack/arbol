@@ -30,7 +30,17 @@ from arbol_installation.exchange_release import (
     payload_digest,
     verify_authorization,
 )
-from arbol_installation.paths import build_registry
+from arbol_installation.paths import (
+    BUILDS_TOOL,
+    build_registry,
+    launcher_directory,
+    legacy_aliases,
+    legacy_launchers,
+    legacy_library,
+    legacy_registries,
+    stable_payloads,
+    tool_directory,
+)
 
 ROLES = ("arbol", "arbol-trunk/steady", "arbol-trunk/trivial")
 NUMBER = re.compile(r"[1-9a-f][0-9a-f]*\Z")
@@ -127,6 +137,23 @@ def attachment(release_dir: Path, record: dict[str, Any], name: str, expected: s
     return read_json(path, expected)
 
 
+def writer_route(name: str) -> bool:
+    return name in ("arbol", "arbol-exchanges", "arbol-trunk", "arbol-builds") or name.startswith("arbol-trunk-")
+
+
+def check_retired_locations(home: Path) -> None:
+    """A relocated release must account for every usable writer and launcher."""
+    for base in (legacy_registries(home) / "arbol", legacy_library(home) / "stable"):
+        for role in ROLES:
+            if os.path.lexists(base / role):
+                raise RecoveryError("A retired Exchange writer directory is still present.")
+    for folder in (legacy_launchers(home), legacy_aliases(home)):
+        if os.path.lexists(folder):
+            physical(folder)
+            if any(writer_route(path.name) for path in folder.iterdir()):
+                raise RecoveryError("A retired Exchange launcher is still present.")
+
+
 @contextmanager
 def verified_deployment(release_dir: Path, release: str, manifest_sha256: str,
                         refusal_sha256: str | None = None, *, allow_missing: bool = False,
@@ -168,12 +195,11 @@ def verified_deployment(release_dir: Path, release: str, manifest_sha256: str,
         raise RecoveryError("The independent legacy refusal receipt is invalid.")
     home = Path.home()
     registry = build_registry(home)
-    stable = home / ".local/lib/sylvan-stack/arbol/stable"
-    apps = home / "Applications/Arbol/bin"
-    aliases = home / ".local/bin"
-    tool = home / ".local/lib/sylvan-stack/arbol/bin/.arbol-builds"
+    stable = stable_payloads(home)
+    launchers = launcher_directory(home)
+    tool = tool_directory(BUILDS_TOOL, home)
     with ExitStack() as stack:
-        for root in (home, registry, stable, apps, aliases, tool):
+        for root in (home, registry, stable, launchers, tool):
             physical(root)
         guarded_file(tool / ".install.lock", stack, fcntl.LOCK_SH, install=True)
         missing: list[str] = []
@@ -211,17 +237,16 @@ def verified_deployment(release_dir: Path, release: str, manifest_sha256: str,
                             guarded_file(base / ".uses" / path.name, stack, fcntl.LOCK_SH)
                             executables.update(found)
         routes: dict[str, str] = {}
-        for folder in (apps, aliases):
-            for path in sorted(folder.iterdir()):
-                if not (path.name in ("arbol", "arbol-exchanges", "arbol-trunk", "arbol-builds")
-                        or path.name.startswith("arbol-trunk-")):
-                    continue
-                key = path.relative_to(home).as_posix()
-                if path.is_symlink():
-                    routes[key] = "link:" + os.readlink(path)
-                else:
-                    raw, mode = selected_entry(path)
-                    routes[key] = f"{hashlib.sha256(raw).hexdigest()}:{mode:o}"
+        check_retired_locations(home)
+        for path in sorted(launchers.iterdir()):
+            if not writer_route(path.name):
+                continue
+            key = path.relative_to(home).as_posix()
+            if path.is_symlink():
+                routes[key] = "link:" + os.readlink(path)
+            else:
+                raw, mode = selected_entry(path)
+                routes[key] = f"{hashlib.sha256(raw).hexdigest()}:{mode:o}"
         if (payloads != manifest["payloads"] or executables != manifest["executables"]
                 or routes != manifest["routes"] or payload_digest(tool) != manifest["toolSha256"]):
             raise RecoveryError("The managed deployment differs from the approved complete inventory.")
@@ -232,7 +257,7 @@ def verified_deployment(release_dir: Path, release: str, manifest_sha256: str,
                 raise RecoveryError("An archived selected payload does not match the installed bytes.")
         for item in record["exchangeTransition"]["selected"]:
             for entry in item["entries"]:
-                key = (apps / entry["name"]).relative_to(home).as_posix()
+                key = (launchers / entry["name"]).relative_to(home).as_posix()
                 if routes.get(key) != f"{entry['sha256']}:{entry['mode']:o}":
                     raise RecoveryError("An archived stable entry differs from the installed wrapper.")
                 if digest(Path(entry["interpreter"]).resolve(strict=True)) != entry["interpreterSha256"]:
@@ -421,7 +446,7 @@ def operate(spec: dict[str, Any], command: Literal["prepare", "status", "drain",
     records = verify_inputs(spec, command)
     item = spec[role]
     selected_record = records[role]
-    package = (Path.home() / ".local/lib/sylvan-stack/arbol/stable/arbol"
+    package = (stable_payloads() / "arbol"
                / next(row["build"] for row in selected_record["builds"] if row["component"] == "arbol"))
     ctx = context(package, {})
     if asyncio.run(inspect_database(ctx, spec["source"], idle=False)) != spec["schema"]:

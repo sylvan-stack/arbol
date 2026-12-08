@@ -836,6 +836,8 @@ def verify_qualification(value: dict[str, Any], candidates: list[dict[str, Any]]
 
 def exchange_transition_evidence(inventory: dict[str, Any], builds: list[dict[str, Any]], output: Path) -> dict[str, Any]:
     """Capture selected stable routes and bind successor qualification to candidate and installed bytes."""
+    from arbol_installation.paths import BUILDS_TOOL, launcher_directory, stable_payloads, tool_directory
+
     spec = exchange_transition_spec(inventory["exchangeTransition"])
     required = {"arbol", "arbol-trunk/steady", "arbol-trunk/trivial"}
     if len(builds) != 3 or {build["component"] for build in builds} != required:
@@ -846,7 +848,7 @@ def exchange_transition_evidence(inventory: dict[str, Any], builds: list[dict[st
     for index, (item, build) in enumerate(zip(items, builds, strict=True)):
         component, number = build["component"], build["build"]
         folder = Path(item["directory"])
-        expected = Path.home() / ".local/lib/sylvan-stack/arbol/stable" / component / number
+        expected = stable_payloads() / component / number
         if folder != expected or folder.resolve(strict=True) != expected:
             raise RecoveryError("Exchange capture requires the exact installed stable payload path.")
         record = document(folder / "build.json")
@@ -859,7 +861,7 @@ def exchange_transition_evidence(inventory: dict[str, Any], builds: list[dict[st
             routes.append("arbol-exchanges")
         entry_evidence = []
         for name in routes:
-            route = Path.home() / "Applications/Arbol/bin" / name
+            route = launcher_directory() / name
             raw, mode = selected_entry(route)
             lines = raw.splitlines()
             marker = b"# stable-payload " + os.fsencode(expected)
@@ -886,7 +888,7 @@ def exchange_transition_evidence(inventory: dict[str, Any], builds: list[dict[st
             if not lines[0].startswith(b"#!") or not lines[0].endswith(b" -ISB") or lines[marker_index + 1:] != expected_body:
                 raise RecoveryError("A selected stable entry does not execute its recorded payload entry.")
             interpreter = Path(os.fsdecode(lines[0][2:-5]))
-            runtime = (Path.home() / ".local/lib/sylvan-stack/arbol/bin/.arbol-builds/runtime").resolve(strict=True)
+            runtime = (tool_directory(BUILDS_TOOL) / "runtime").resolve(strict=True)
             actual_interpreter = interpreter.resolve(strict=True)
             if (not interpreter.is_absolute() or not actual_interpreter.is_relative_to(runtime)
                     or not actual_interpreter.is_file() or not os.access(actual_interpreter, os.X_OK)):
@@ -909,6 +911,11 @@ def exchange_transition_evidence(inventory: dict[str, Any], builds: list[dict[st
             candidate_record = document(candidate / "build.json")
             installed_record = dict(record)
             promoted = installed_record.pop("promotedAt", None)
+            # The release command also stamps installation when publishing the stable copy.
+            if "installedAt" in installed_record:
+                installed_at = installed_record.pop("installedAt")
+                if not isinstance(installed_at, str) or not installed_at:
+                    raise RecoveryError("The installed Build has an invalid installation timestamp.")
             units = installed_record.pop("promotionUnitResults", None)
             if not isinstance(promoted, str) or not promoted or installed_record != candidate_record:
                 raise RecoveryError("The installed Build record is not the selected promoted candidate.")
@@ -1054,8 +1061,10 @@ def verify_exchange_transition(folder: Path, value: dict[str, Any]) -> None:
                         or not lines[marker_index].startswith(b"# stable-payload ")):
                     raise RecoveryError("The archived stable entry identity is unreadable.")
                 payload = Path(os.fsdecode(lines[marker_index][len(b"# stable-payload "):]))
-                suffix = Path(".local/lib/sylvan-stack/arbol/stable") / item["component"] / item["build"]
-                if not payload.is_absolute() or payload.parts[-len(suffix.parts):] != suffix.parts:
+                # Archived launchers retain the absolute path that was active on the recording Mac.
+                roots = (Path(".local/lib/sylvan-stack/arbol/stable"), Path(".arbol/builds/arbol-stable"))
+                suffixes = [root / item["component"] / item["build"] for root in roots]
+                if not payload.is_absolute() or not any(payload.parts[-len(p.parts):] == p.parts for p in suffixes):
                     raise RecoveryError("The archived stable entry identifies a different payload.")
                 executable = str(payload / ("bin/arbol-exchanges" if name == "arbol-exchanges" else relative(build["entry"])))
                 if lines[-1] != f"os.execv({executable!r}, [{executable!r}, *arguments])".encode():
@@ -1133,4 +1142,5 @@ def main() -> int:
 
 
 if __name__ == "__main__":
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
     raise SystemExit(main())
