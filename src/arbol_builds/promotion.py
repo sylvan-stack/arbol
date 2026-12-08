@@ -69,6 +69,7 @@ LEGACY_UNITS = {
     ),
     **dict.fromkeys(NATIVE_APPLICATIONS, ()),
     "arbol-classifier": ("test_top_classify.Attempts.test_no_wait_goes_past_the_time_limit",),
+    "arbol-antigravity-driver": (),
     "arbol-claude-driver": (
         "test_top_runtime.StateTests",
         "test_top_runtime.TransportTests",
@@ -383,6 +384,8 @@ def tool_launcher(home: Path, payload: Path, name: str, entry: str, record: Reco
     path = "os.environ.get('PATH', os.defpath)"
     if name == "arbol-codex-driver":
         code.append(f"os.environ['PATH'] = os.pathsep.join([{path}, '/opt/homebrew/bin'])")
+    elif name == "arbol-antigravity-driver":
+        code.append(f"os.environ['PATH'] = os.pathsep.join([{path}, {str(home / '.local/bin')!r}])")
     elif name == "arbol-pi-driver":
         code.append(f"os.environ['PATH'] = os.pathsep.join([{path}, {str(home / '.nvm/versions/node/v24.22.1/bin')!r}])")
     executable = str(payload / entry)
