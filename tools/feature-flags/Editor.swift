@@ -54,6 +54,9 @@ private struct RestrictionGroup: Identifiable {
         .init(id: oldCueCards + "__stop_on_unread", label: "Require reading before finishing",
               detail: "Pauses turn completion once when required Cue Card material is unread.", fallback: unreadStopDefault,
               previousGroupKeys: [oldCueCards + "__group_override", oldCueCards], hooks: [.stop]),
+        .init(id: "agent_policy__forester__send_shell_edit_reports", label: "Send shell edit reports after commands",
+              detail: "Tells Claude Code, Codex, and Pi when a shell command edits files outside its booking or Intention.",
+              fallback: { true }, hooks: [.postToolUse]),
         .init(id: "agent_policy__forester__interrupt_kimi_shell_reports", label: "Interrupt Kimi for shell reports",
               detail: "Queues shell reports and pauses Kimi’s next tool call or turn completion to deliver them.",
               fallback: { true }, hooks: [.preToolUse, .postToolUse, .stop])
