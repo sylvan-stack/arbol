@@ -328,7 +328,6 @@ struct FlagWindow: View {
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             editor.refreshRelay()
         }
-        .ignoresSafeArea(.container, edges: .top)
         .background(FlagWindowSizing(preferredSize: NSSize(
             width: Self.preferredWidth, height: max(180, Self.titleHeight + rowsHeight)
         )))
@@ -343,12 +342,16 @@ struct FlagWindow: View {
         .overlayPreferenceValue(HoveredFlagBounds.self) { anchor in
             if let anchor, let key = hoveredFlag {
                 GeometryReader { geometry in
-                    flagKey(key, under: geometry[anchor], in: geometry.size)
+                    let row = geometry[anchor]
+                    if row.maxY > Self.titleHeight && row.minY < geometry.size.height {
+                        flagKey(key, above: row, in: geometry.size)
+                    }
                 }
                 .allowsHitTesting(false)
                 .accessibilityHidden(true)
             }
         }
+        .ignoresSafeArea(.container, edges: .top)
         .sheet(isPresented: $editor.adding) {
             VStack(alignment: .leading, spacing: 12) {
                 Text("New flag").font(.headline)
@@ -460,21 +463,32 @@ struct FlagWindow: View {
                 .compactMap { $0 }.joined(separator: " "))
     }
 
-    private func flagKey(_ key: String, under row: CGRect, in size: CGSize) -> some View {
-        let gap: CGFloat = 4
-        let height: CGFloat = 24
-        let x = row.minX
-        let y = row.maxY + gap + height <= size.height ? row.maxY + gap : row.minY - gap - height
-        return Text(key)
-            .font(.system(.caption, design: .monospaced))
-            .lineLimit(1)
-            .minimumScaleFactor(0.7)
-            .padding(.horizontal, 8)
-            .frame(height: height)
-            .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 5))
-            .shadow(color: .black.opacity(0.17), radius: 5, y: 1)
-            .frame(maxWidth: max(0, size.width - x - 12), alignment: .leading)
-            .offset(x: x, y: y)
+    private func flagKey(_ key: String, above row: CGRect, in size: CGSize) -> some View {
+        let surface = Color(nsColor: .textColor)
+        // A partly scrolled row starts at the bottom of the fixed header.
+        let visibleTop = max(Self.titleHeight, row.minY)
+        return VStack(alignment: .leading, spacing: 0) {
+            Text(verbatim: key)
+                .font(.system(.caption, design: .monospaced))
+                .foregroundStyle(Color(nsColor: .textBackgroundColor))
+                .padding(.horizontal, 9)
+                .padding(.vertical, 4)
+                .background(surface, in: RoundedRectangle(cornerRadius: 6))
+            Path { tip in
+                tip.move(to: .zero)
+                tip.addLine(to: CGPoint(x: 10, y: 0))
+                tip.addLine(to: CGPoint(x: 5, y: 5))
+                tip.closeSubpath()
+            }
+            .fill(surface)
+            .frame(width: 10, height: 5)
+            .padding(.leading, 12)
+        }
+        .fixedSize(horizontal: false, vertical: true)
+        .compositingGroup()
+        .shadow(color: .black.opacity(0.25), radius: 3, y: 1)
+        .frame(width: max(0, size.width - row.minX - 12), height: visibleTop - 3, alignment: .bottomLeading)
+        .offset(x: row.minX)
     }
 }
 
