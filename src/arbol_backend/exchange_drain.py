@@ -186,7 +186,7 @@ def exclusive_upgrade(source: Source, session: str, *, runtime: Path | None = No
 class GuardedSelection:
     """Selection established by the operator while its deployment locks remain held.
 
-    The verifier must prove the actual prior or qualified format-2 successor,
+    The verifier must prove the actual prior or selected format-2 successor,
     its archive and recovery evidence, and the selected installed artifacts.
     ``incumbent_release`` is the historical admission digest, which need not
     identify the actual prior deployed payload. For a successor, authorization
@@ -219,7 +219,7 @@ def reopen(context: Context, source: Source, session: str, *, release: str, sche
     The selection verifier receives a borrowed admission directory descriptor
     and the closed state under OWNER, GATE and WRITERS. Its context manager
     must retain all deployment selection locks through the state write. It
-    verifies the archive, qualification, recovery and actual installed files,
+    verifies the archive, recovery and actual installed files,
     and stages successor authorization before yielding its exact selection.
     The descriptor is borrowed and must not be closed by the verifier.
 

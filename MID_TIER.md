@@ -4,7 +4,7 @@ Reviewed under SYL-327 against revision `f66335c7e203794dc84e40fe3106e85f8cae2dd
 
 Each selection must expose a consequential risk through real integration or an independent difficult invariant, observe a trustworthy result, and add information beyond another retained case. Ordinary branch, field, formatting and default coverage is insufficient.
 
-Source remains available; writing or running these checks requires a separate testing task explicitly requested by the owner. No tests ran during this review. Historical full-qualification evidence does not apply to this reduced selection. Entry points coordinate checks and are not additional behavioral cases.
+Use these checks when they cover the current implementation or release. No tests ran during this review. Historical full-qualification evidence does not apply to this reduced selection. Entry points coordinate checks and are not additional behavioral cases.
 
 [All tiers and removal reasons](docs/test-inventory.md) · [Machine inventory](test-tiers.json) · [Execution policy](TESTS.md)
 
