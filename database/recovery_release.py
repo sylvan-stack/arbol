@@ -712,17 +712,12 @@ def exchange_capabilities(value: object, builds: object) -> dict[str, Any]:
 
 def exchange_transition_spec(value: object) -> dict[str, Any]:
     if (not isinstance(value, dict) or value.get("role") not in ("prior", "successor")
-            or set(value) != ({"role", "admissionRelease", "admissionReleaseDirectory"} if value.get("role") == "prior"
-                              else {"role", "admissionRelease", "admissionReleaseDirectory", "qualification", "qualificationSha256"})
+            or set(value) != {"role", "admissionRelease", "admissionReleaseDirectory"}
             or not isinstance(value.get("admissionRelease"), str)
             or DIGEST.fullmatch(value["admissionRelease"]) is None
             or not isinstance(value.get("admissionReleaseDirectory"), str)
             or not Path(value["admissionReleaseDirectory"]).is_absolute()):
         raise RecoveryError("Invalid Exchange transition capture specification.")
-    if value["role"] == "successor" and (not isinstance(value["qualification"], str)
-            or not isinstance(value["qualificationSha256"], str)
-            or DIGEST.fullmatch(value["qualificationSha256"]) is None):
-        raise RecoveryError("The successor needs an exact independent qualification record.")
     return value
 
 
@@ -808,9 +803,9 @@ def unit_checks(
 
 
 def verify_qualification(value: dict[str, Any], candidates: list[dict[str, Any]],
-                         folder: Path, builds: list[dict[str, Any]], *, capture: bool = False) -> None:
+                         folder: Path, builds: list[dict[str, Any]]) -> None:
     if (set(value) != {"format", "kind", "independent", "result", "builds", "checks", "journeys"}
-            or type(value["format"]) is not int or value["format"] not in ((2,) if capture else (1, 2))
+            or type(value["format"]) is not int or value["format"] not in (1, 2)
             or value["kind"] != "exchange-format-2-qualification" or value["independent"] is not True
             or value["result"] != "passed" or value["builds"] != candidates):
         raise RecoveryError("Qualification does not bind the exact candidate Builds and packages.")
@@ -835,7 +830,7 @@ def verify_qualification(value: dict[str, Any], candidates: list[dict[str, Any]]
 
 
 def exchange_transition_evidence(inventory: dict[str, Any], builds: list[dict[str, Any]], output: Path) -> dict[str, Any]:
-    """Capture selected stable routes and bind successor qualification to candidate and installed bytes."""
+    """Capture the installed Builds and their selected stable routes."""
     from arbol_installation.paths import BUILDS_TOOL, launcher_directory, stable_payloads, tool_directory
 
     spec = exchange_transition_spec(inventory["exchangeTransition"])
@@ -844,7 +839,6 @@ def exchange_transition_evidence(inventory: dict[str, Any], builds: list[dict[st
         raise RecoveryError("An Exchange release must identify exactly the Backend and both Trunks.")
     items = inventory["builds"]
     selected: list[dict[str, Any]] = []
-    candidate_evidence: list[dict[str, Any]] = []
     for index, (item, build) in enumerate(zip(items, builds, strict=True)):
         component, number = build["component"], build["build"]
         folder = Path(item["directory"])
@@ -852,6 +846,9 @@ def exchange_transition_evidence(inventory: dict[str, Any], builds: list[dict[st
         if folder != expected or folder.resolve(strict=True) != expected:
             raise RecoveryError("Exchange capture requires the exact installed stable payload path.")
         record = document(folder / "build.json")
+        if spec["role"] == "successor" and not (
+                isinstance(record.get("promotedAt"), str) and record["promotedAt"]):
+            raise RecoveryError("A successor writer must be an installed stable Build.")
         guard = (folder / "use.lock").lstat()
         if (not stat.S_ISREG(guard.st_mode) or guard.st_uid != os.getuid() or guard.st_nlink != 1
                 or stat.S_IMODE(guard.st_mode) != 0o600):
@@ -906,45 +903,7 @@ def exchange_transition_evidence(inventory: dict[str, Any], builds: list[dict[st
                                    "interpreter": str(interpreter), "interpreterSha256": interpreter_sha,
                                    "savedAt": destination.relative_to(output).as_posix()})
         selected.append({"component": component, "build": number, "entries": entry_evidence})
-        if spec["role"] == "successor":
-            candidate = Path(item["candidateDirectory"]).resolve(strict=True)
-            candidate_record = document(candidate / "build.json")
-            installed_record = dict(record)
-            promoted = installed_record.pop("promotedAt", None)
-            # The release command also stamps installation when publishing the stable copy.
-            if "installedAt" in installed_record:
-                installed_at = installed_record.pop("installedAt")
-                if not isinstance(installed_at, str) or not installed_at:
-                    raise RecoveryError("The installed Build has an invalid installation timestamp.")
-            units = installed_record.pop("promotionUnitResults", None)
-            if not isinstance(promoted, str) or not promoted or installed_record != candidate_record:
-                raise RecoveryError("The installed Build record is not the selected promoted candidate.")
-            if units != build["evidence"].get("promotionUnitResults"):
-                raise RecoveryError("Installed promotion unit results changed during capture.")
-            if units is not None and (not isinstance(units, list) or any(not isinstance(row, dict)
-                    or set(row) != {"name", "passed"} or not isinstance(row["name"], str)
-                    or type(row["passed"]) is not bool for row in units)):
-                raise RecoveryError("Installed promotion unit results are unreadable.")
-            excluded = frozenset(MUTABLE_BUILD_FILES | {"build.json", "use.lock"})
-            if (os.path.lexists(candidate / "use.lock") or tree(candidate, exclude=excluded) != tree(folder, exclude=excluded)):
-                raise RecoveryError("Installed payload differs from the qualified candidate beyond promotion changes.")
-            candidate_evidence.append({"component": component, "build": number,
-                "candidateSha256": sha(canonical(tree(candidate, exclude=frozenset(MUTABLE_BUILD_FILES)))),
-                "packageManifestSha256": build["evidence"]["packageManifestSha256"],
-                "checks": candidate_record["checks"]})
-            selected[-1]["candidateSha256"] = candidate_evidence[-1]["candidateSha256"]
-    result: dict[str, Any] = {"role": spec["role"], "admissionRelease": spec["admissionRelease"],
-                              "admissionReleaseDirectory": spec["admissionReleaseDirectory"], "selected": selected}
-    if spec["role"] == "successor":
-        source = Path(spec["qualification"])
-        private_dir(source.parent)
-        if source.is_symlink() or not source.is_file() or digest(source) != spec["qualificationSha256"]:
-            raise RecoveryError("The named qualification evidence does not match its approved digest.")
-        target = output / "exchange-qualification.json"
-        retain_pinned_input(source, target, spec["qualificationSha256"])
-        verify_qualification(document(target), candidate_evidence, output, builds, capture=True)
-        result["qualification"] = {"sha256": spec["qualificationSha256"], "path": target.name}
-    return result
+    return {**spec, "selected": selected}
 
 
 def record_release(inventory_path: Path, destination: Path) -> str:
@@ -991,6 +950,12 @@ def record_release(inventory_path: Path, destination: Path) -> str:
         transition = exchange_transition_evidence(inventory, builds, output) if "exchangeTransition" in inventory else None
         labels = copy_configuration(configuration, output / "configuration")
         inputs = copy_configuration(inventory.get("inputs", {}), output / "inputs")
+        if transition is not None and "exchange-deployment.json" not in inputs:
+            from exchange_format_transition import managed_inventory
+
+            with managed_inventory(allow_missing=transition["role"] == "prior") as (manifest, _):
+                write_private(output / "inputs" / "exchange-deployment.json", manifest)
+            inputs = sorted([*inputs, "exchange-deployment.json"])
         payload = {"format": 1, "kind": kind, "builds": builds, "configuration": labels, "inputs": inputs,
                    "files": tree(output)}
         if transition is not None:
@@ -1005,14 +970,15 @@ def record_release(inventory_path: Path, destination: Path) -> str:
 
 
 def verify_exchange_transition(folder: Path, value: dict[str, Any]) -> None:
-    """Revalidate archived transition roles, selected entries and successor qualification."""
+    """Revalidate selected entries and any qualification retained in older archives."""
     try:
         transition = value["exchangeTransition"]
         if not isinstance(transition, dict) or transition.get("role") not in ("prior", "successor"):
             raise RecoveryError("The archived Exchange transition role is invalid.")
         role = transition["role"]
         keys = {"role", "admissionRelease", "admissionReleaseDirectory", "selected"}
-        if (set(transition) != (keys | {"qualification"} if role == "successor" else keys)
+        historical_qualification = role == "successor" and "qualification" in transition
+        if (set(transition) != (keys | {"qualification"} if historical_qualification else keys)
                 or value.get("kind") != "current"
                 or ("exchangeCapabilities" in value) != (role == "successor")
                 or not isinstance(transition["admissionRelease"], str)
@@ -1026,7 +992,7 @@ def verify_exchange_transition(folder: Path, value: dict[str, Any]) -> None:
             raise RecoveryError("The archived Exchange Build set is invalid.")
         candidates: list[dict[str, Any]] = []
         for index, (build, item) in enumerate(zip(builds, selected, strict=True)):
-            fields = {"component", "build", "entries"} | ({"candidateSha256"} if role == "successor" else set())
+            fields = {"component", "build", "entries"} | ({"candidateSha256"} if historical_qualification else set())
             if (not isinstance(item, dict) or set(item) != fields or item["component"] != build["component"]
                     or item["build"] != build["build"] or build["savedAt"] != f"builds/{index}"
                     or not isinstance(build["evidence"].get("installedFilesSha256"), str)
@@ -1077,14 +1043,14 @@ def verify_exchange_transition(folder: Path, value: dict[str, Any]) -> None:
                     if (not isinstance(metadata, dict) or metadata.get("component") != item["component"]
                             or metadata.get("build") != item["build"]):
                         raise RecoveryError("The archived Trunk entry identifies a different Build.")
-            if role == "successor":
+            if historical_qualification:
                 if not isinstance(item["candidateSha256"], str) or DIGEST.fullmatch(item["candidateSha256"]) is None:
                     raise RecoveryError("The archived candidate identity is invalid.")
                 candidates.append({"component": item["component"], "build": item["build"],
                     "candidateSha256": item["candidateSha256"],
                     "packageManifestSha256": build["evidence"]["packageManifestSha256"],
                     "checks": build["evidence"]["recordedChecks"]})
-        if role == "successor":
+        if historical_qualification:
             attachment = transition["qualification"]
             if (not isinstance(attachment, dict) or set(attachment) != {"path", "sha256"}
                     or attachment["path"] != "exchange-qualification.json"

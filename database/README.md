@@ -43,6 +43,14 @@ The probe's checks:
 
 ## Database recovery before reopening
 
+An Exchange writer update coordinates the Backend, Steady and Trivial under one
+admission release, including changes that use the existing schema. Use the
+[writer release procedure](https://github.com/sylvan-stack/forester-artifacts/blob/main/sagas/sylvan-stack/arbol-format-2-migration/exchange-record-format-migration/operator-runbook.md)
+to capture the prior, drain and freeze admission, promote the changed Builds and
+apply the successor recorded from the selected installed payloads. The recorder
+collects the deployment manifest when the inventory omits it. Historical
+archives can still be verified with the evidence they contain.
+
 For every schema change, including an additive one, first stage the upgrade
 release and identify the exact previous release and database. Verify the
 Mercury archive before changing admission.

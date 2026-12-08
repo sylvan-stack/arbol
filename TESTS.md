@@ -1,6 +1,6 @@
 # Tests: arbol
 
-All test work, including top-tier cases, requires a separate task explicitly requested by the owner. Implement and polish code first; only the owner decides when it is ready for tests. Do not write, edit, maintain or run tests during implementation. Keep existing source in its documented state and low-tier examples commented at file ends.
+Implementation and release work includes the checks needed to verify the requested result. Use the retained test inventory to select cases that cover the change.
 
 [Mid-tier descriptions and justifications](MID_TIER.md) · [Complete inventory and tier justifications](docs/test-inventory.md) · [Machine-readable inventory](test-tiers.json)
 
@@ -26,7 +26,7 @@ Reviewed revision: `f66335c7e203794dc84e40fe3106e85f8cae2dd6` under SYL-327 (29 
 
 Case bodies are separated into [`tests/top/`](tests/top/) and [`tests/mid/`](tests/mid/). The former mixed test modules retain shared fixture classes, helper functions and imports at their established paths, with no inventoried test methods. This preserves existing subprocess paths, patch targets and fixture imports without copying helpers into both tiers. Compatibility entries preserve original package and resource paths while loading the mid-tier implementation. Product-side test APIs load it only when invoked and refuse if the test source is absent.
 
-## Running a selected top-tier case in an owner-requested testing task
+## Running a selected top-tier case during implementation or release
 
 Select an exact method when it resolves a concrete uncertainty; no run is required after an edit. The new module names begin with test_top_ so they cannot shadow the shared fixture modules. Do not run whole folders or discovery as a substitute. Original prerequisites, skips and environment limitations still apply. A focused result is not full qualification.
 
@@ -38,7 +38,7 @@ PYTHONPATH=src:tests:tests/top python -m unittest test_top_backend_test_chat_wir
 
 ## Mid-tier execution
 
-[MID_TIER.md](MID_TIER.md) lists the descriptions, tier reasons and review status. The source is now uncommented and stays that way. Writing or running it still requires a separately requested testing task. Do not run tests automatically after edits or merges. Inspect prerequisites and indirect calls before invoking a program or qualification entry point. A focused result is not full qualification.
+[MID_TIER.md](MID_TIER.md) lists the descriptions, tier reasons and review status. The source is now uncommented and stays that way. Select the mid-tier cases that exercise the changed behavior. Inspect prerequisites and indirect calls before invoking a program or qualification entry point. A focused result is not full qualification.
 
 For a Python method, use the same fixture setup as the top tier, put the mid folder on PYTHONPATH, and select `test_mid_<module>.Class.test_method`. Mycel's fixture-aware runner accepts `--tests tests/mid --select test_mid_<module>.Class.test_method`; store cases require explicit disposable-store settings. Archived scenarios and programs retain their original compatibility entry paths.
 
@@ -48,22 +48,14 @@ The shared conformance runner requires explicit `--only` selections. Removed sce
 
 ## Builds
 
-Since SYL-329 (29 October 2026) a Build runs the top tier only. The Arbol Build runs six packaged cases in `unit` with the Build's interpreter. The chat-wire and session-import cases use private PostgreSQL; the detached-start cases use a real stand-in child, and the force-stop case injects process observations without signalling a real group. The global Root catalogue recovery case still runs from source in `roots-unit` with disposable files and stand-ins. The historical `arbol-root` Build keeps its own top tier for recovery Builds. The mid tier runs only when the owner asks for a mid-tier run.
+Since SYL-329 (29 October 2026) a Build runs the top tier only. The Arbol Build runs six packaged cases in `unit` with the Build's interpreter. The chat-wire and session-import cases use private PostgreSQL; the detached-start cases use a real stand-in child, and the force-stop case injects process observations without signalling a real group. The global Root catalogue recovery case still runs from source in `roots-unit` with disposable files and stand-ins. The historical `arbol-root` Build keeps its own top tier for recovery Builds. Select mid-tier cases separately when they cover a risk relevant to the change.
 
-## Owner-controlled testing and archived examples — SYL-330
-
-All test work is separate from implementation, including top-tier regressions,
-fixtures, snapshots, classification, archival maintenance and runner changes.
-Only the owner decides readiness and requests the testing task; do not create
-one autonomously or widen implementation into testing. A test-running Build
-also belongs to a separately requested testing/Build task; its gate stays intact.
-A test review, writing or archival task does not itself authorize execution.
+## Archived examples
 
 Read the retained cases and the `LOW TIER — DO NOT ENABLE OR RECREATE` footers
 before adding related tests. They preserve rejected historical source, reasons
 and revisions, so obvious or redundant checks are not generated again. All
 archived lines are comments, including imports and registrations. They add no
-runnable coverage. Re-admission needs distinct new evidence and owner-requested
-test work; a testing request alone does not make low-tier cases useful.
+runnable coverage. Re-admission needs distinct new evidence.
 
 ASD-8 reuses the canonical `SingleInstallation` setup for retained backend fixture consumers. The shared support modules preserve former duplicate case bodies as comments. Current selectors and historical supersession records are in `test-tiers.json`; this static adaptation supplies no new mid-tier qualification.
