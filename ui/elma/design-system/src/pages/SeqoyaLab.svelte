@@ -9,7 +9,7 @@
   let {
     trunk, trunkSelector, headerWindowControls, connectionStatus = '', fitted = false,
     theme = $bindable(''), uiScale = $bindable(0), appearanceReady = true, onAppearanceChange,
-    routingEnabled = false, subscriptions, vigor, onRefreshSubscriptions, onRefreshVigor, onTabChange,
+    subscriptions, vigor, onRefreshSubscriptions, onRefreshVigor, onTabChange,
     onOpenUsage, onRenameSubscription,
   }: {
     trunk?: string;
@@ -21,7 +21,6 @@
     uiScale?: number;
     appearanceReady?: boolean;
     onAppearanceChange?: () => void;
-    routingEnabled?: boolean;
     subscriptions?: SubscriptionView;
     vigor?: VigorView;
     onRefreshSubscriptions?: () => void;
@@ -42,7 +41,7 @@
   headerAppearance={appearanceReady ? 'enabled' : 'disabled'} bind:theme bind:uiScale {onAppearanceChange}
   status={connectionStatus ? connection : null} navigationFooter={false} {fitted}>
   <div class="page-content seqoya-page">
-    <IntelligenceProviders bind:tab {routingEnabled} {subscriptions} {vigor} {onRefreshSubscriptions} {onRefreshVigor}
+    <IntelligenceProviders bind:tab {subscriptions} {vigor} {onRefreshSubscriptions} {onRefreshVigor}
       {onTabChange} {onOpenUsage} {onRenameSubscription} />
   </div>
 </WorkspaceShell>

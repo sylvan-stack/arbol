@@ -19,7 +19,6 @@
 
   let connectionStatus = $state('Connecting to Arbol…');
   let ready = $state(false);
-  let routingEnabled = $state(false);
   let appearance = $state(readSeqoyaAppearance());
   let subscriptions = $state<SubscriptionView>({ connected: false });
   let vigor = $state<VigorView>({});
@@ -129,23 +128,6 @@
       }
     }, 300_000);
     let active = true;
-    let readingFlags = false;
-    async function readFlags() {
-      if (readingFlags || document.hidden) return;
-      readingFlags = true;
-      try {
-        const flags = await app.call('app.readSeqoyaFlags');
-        if (active) routingEnabled = flags.seqoya_subscriptions_routing === true;
-      } catch {
-        if (active) routingEnabled = false;
-      } finally {
-        readingFlags = false;
-      }
-    }
-    void readFlags();
-    const flagsClock = setInterval(readFlags, 3_000);
-    document.addEventListener('visibilitychange', readFlags);
-
     let connection = 0;
     let evidenceRevision = 0;
     let listRequest: Promise<void> | undefined;
@@ -531,8 +513,6 @@
 
     return () => {
       active = false;
-      clearInterval(flagsClock);
-      document.removeEventListener('visibilitychange', readFlags);
       readSubscriptions = undefined;
       readVigor = undefined;
       readBrowserUsage = undefined;
@@ -548,7 +528,7 @@
   });
 </script>
 
-<SeqoyaLab fitted {connectionStatus} {routingEnabled}
+<SeqoyaLab fitted {connectionStatus}
   subscriptions={subscriptionView} vigor={vigorView} onTabChange={changeTab}
   onRefreshSubscriptions={() => refreshSubscriptions(true)} onRefreshVigor={() => refreshSubscriptions(true)}
   onOpenUsage={openUsage} onRenameSubscription={renameName}
