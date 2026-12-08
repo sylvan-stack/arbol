@@ -33,6 +33,7 @@ CREATE TABLE IF NOT EXISTS runs (
 CREATE TABLE IF NOT EXISTS activity (id INTEGER PRIMARY KEY CHECK (id = 1), touched REAL NOT NULL);
 CREATE TABLE IF NOT EXISTS bindings (path TEXT PRIMARY KEY, parents TEXT NOT NULL, evidence TEXT, digest TEXT);
 CREATE TABLE IF NOT EXISTS producers (path TEXT PRIMARY KEY, pid INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS roots (path TEXT PRIMARY KEY, parents TEXT NOT NULL);
 """
 Identity = tuple[int, int, int]
 
@@ -156,6 +157,11 @@ def snapshot(home: Path) -> tuple[list[Run], float]:
 
 
 def _insert(db: sqlite3.Connection, run: Run) -> None:
+    if run.kind in (WORKSPACE, RELEASED):
+        root = str(run.path.parent)
+        db.execute('INSERT OR IGNORE INTO roots VALUES (?,?)', (root, run.parents))
+        if db.execute('SELECT parents FROM roots WHERE path=?', (root,)).fetchone() != (run.parents,):
+            raise ValueError(f'The previously registered Build root has been replaced: {root}')
     db.execute('INSERT INTO runs (path,kind,component,device,inode,birth,created,finished,outcome,hold_minutes) '
                'VALUES (?,?,?,?,?,?,?,?,?,?)', (str(run.path), run.kind, run.component, *(run.identity or (None,) * 3),
                                                 run.created, run.finished, run.outcome, run.hold_minutes))
@@ -232,8 +238,15 @@ def registered(home: Path, path: Path) -> Run | None:
 
 
 def component_runs(home: Path, component: str) -> list[Path]:
-    return [run.path for run in snapshot(home)[0] if run.kind == WORKSPACE and run.component == component
-            and registered(home, run.path) is not None]
+    found = []
+    for run in snapshot(home)[0]:
+        if run.kind == WORKSPACE and run.component == component:
+            try:
+                verify(home, run)
+                found.append(run.path)
+            except (OSError, ValueError):
+                continue
+    return found
 
 
 def finish(home: Path, path: Path, outcome: str) -> None:

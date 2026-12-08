@@ -10,7 +10,7 @@ import subprocess
 import time
 from collections.abc import Iterator
 from contextlib import ExitStack, contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from unicodedata import normalize
 
@@ -169,7 +169,7 @@ def _inspect(home: Path, run: Run, now: float, inv: Inventory | None, error: str
     return item
 
 
-def _measure(items: list[Item]) -> None:
+def _measure(home: Path, items: list[Item]) -> None:
     """One du invocation counts shared inodes once; protect overlaps instead of deleting a parent."""
     verified = sorted((i for i in items if i.verified), key=lambda i: (len(i.run.path.parts), str(i.run.path)))
     roots: dict[Path, Item] = {}
@@ -193,6 +193,8 @@ def _measure(items: list[Item]) -> None:
         entry.size = int(blocks) * 1024
     if any(i.size is None for i in ordered):
         raise ValueError('incomplete disk usage inventory')
+    for i in ordered:
+        workspaces.verify(home, i.run)
 
 
 def _empty(fd: int, dev: int, deadline: float) -> None:
@@ -339,8 +341,10 @@ def _scan(home: Path, excluded: set[Path]) -> tuple[list[Item], float, str | Non
                 item.reason = f'unfinished retirement at {stage}'
         items.append(item)
     try:
-        _measure(items)
+        _measure(home, items)
     except _FAILURES as exc:
+        for item in items:
+            item.size = None
         error = f'disk inventory unavailable: {exc}'
     if any(item.size is None for item in items):
         error = error or 'registered inventory cannot be fully verified or measured'
@@ -410,7 +414,16 @@ def _sweep(home: Path, dry_run: bool, detail: bool) -> dict:
                 removed.add(target.path)
                 order.append(str(target.path))
             before = remaining
-            items, active, error = _scan(home, removed if dry_run else set())
+            if dry_run:
+                # Simulate against the same eligibility snapshot, but reattribute shared blocks
+                # to surviving paths; subtracting the first du row would overpredict reclamation.
+                items = [replace(i, size=None) for i in initial if i.run.path not in removed]
+                try:
+                    _measure(home, items)
+                except _FAILURES as exc:
+                    error = f'projected disk inventory unavailable: {exc}'
+            else:
+                items, active, error = _scan(home, set())
             remaining = sum(i.size or 0 for i in items)
             if target.path not in failures and not error:
                 reclaimed += max(0, before - remaining)
