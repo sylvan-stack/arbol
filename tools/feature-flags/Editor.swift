@@ -165,7 +165,19 @@ private struct RestrictionGroup: Identifiable {
               detail: "Adds the delegation authorization instruction at Steady Intake and in Forester-managed native prompts.", fallback: { true })
     ])
 
-    static let all = [forester, systemInstructions, builds]
+    private static let gitIdentityKey = "agent_policy__git_identity"
+    static let gitIdentity = Self(id: gitIdentityKey, label: "Git identity", rules: [
+        .init(id: gitIdentityKey + "__require_owner_identity", label: "Require the configured Git identity",
+              detail: "Tells agents to use the configured author and committer identity.", fallback: { true }),
+        .init(id: gitIdentityKey + "__disallow_commit_attribution", label: "Exclude agent credit from commits",
+              detail: "Tells agents to omit agent credit from commit messages and trailers.", fallback: { true }),
+        .init(id: gitIdentityKey + "__disallow_pr_attribution", label: "Exclude agent credit from pull requests",
+              detail: "Tells agents to omit agent credit from pull request titles and descriptions.", fallback: { true }),
+        .init(id: gitIdentityKey + "__require_history_rewrite_request", label: "Require a request for identity rewrites",
+              detail: "Tells agents to get the owner’s request before rewriting identity or attribution history.", fallback: { true })
+    ])
+
+    static let all = [forester, systemInstructions, gitIdentity, builds]
     static let keys: Set<String> = {
         let current = all.flatMap { group in [group.id, group.modeKey] + group.rules.map(\.id) }
         let previous = [oldCueCards, oldNativeLaunches, oldEditing].flatMap { key in
