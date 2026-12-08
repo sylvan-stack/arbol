@@ -153,7 +153,8 @@ def _replace_controls(authorities: list[Authority], leases: list[int], session: 
         authority.write("control", normal)
 
 
-def replace_installed(registry: Path, session: str, folders: list[Path]) -> Object:
+def replace_installed(registry: Path, session: str, folders: list[Path], *,
+                      installed_release: tuple[str, str] | None = None) -> Object:
     home = Path(getpwuid(os.getuid()).pw_dir)
     if registry != build_registry(home) or not canonical_uuid(session):
         raise Refusal("Driver replacement requires the canonical stable registry and a session UUID.")
@@ -178,7 +179,7 @@ def replace_installed(registry: Path, session: str, folders: list[Path]) -> Obje
             except FileNotFoundError:
                 pass
         if previous is None:
-            if current["phase"] != "complete" or not folders:
+            if current["phase"] != "complete" or (not folders and installed_release is None):
                 raise Refusal("Provide stable candidates for a new replacement, or resume the recorded UUID.")
             before = current
             for authority, row in zip(authorities, before["components"], strict=True):
@@ -206,7 +207,11 @@ def replace_installed(registry: Path, session: str, folders: list[Path]) -> Obje
         if canonical(old_promotion) != read_bytes(_promotion_path(shared, before), limit=RECEIPT_LIMIT):
             raise Refusal("The previous Driver promotion record changed.")
         if previous is None:
-            updated = register_candidates(folders, registry, installed=old_packages)
+            if installed_release is None:
+                updated = register_candidates(folders, registry, installed=old_packages)
+            else:
+                from .component_release import registered_selection
+                updated = registered_selection(registry, before, installed_release)
             packages = {**old_packages, **updated}
             rows = [{**row, "build": packages[row["component"]].build,
                      "payloadSha256": packages[row["component"]].digest, "epoch": token()}

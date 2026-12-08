@@ -106,6 +106,13 @@ def _entry(
         raise ValueError(f"Missing completion time for {component} Build {build}.")
     version = record.get("packageVersion", record.get("version"))
     entry = {"component": component, "build": build, "timestamp": timestamp, "timestampSource": basis}
+    installed = record.get('installedAt')
+    if isinstance(installed, str):
+        entry['installedAt'] = _timestamp(installed)
+    source = record.get('source')
+    commit = source.get('commit') if isinstance(source, dict) else source
+    if isinstance(commit, str) and re.fullmatch(r'[0-9a-f]{40}', commit):
+        entry['sourceCommit'] = commit
     if isinstance(version, str):
         entry["version"] = version
     return entry
@@ -203,6 +210,11 @@ def _installed(home: Path, registries: Path) -> Iterator[tuple[Record, Record]]:
         record = _read_object(receipt)
         if record.get("build") != build or record.get("imageSha256") != digest or _read_object(selection) != selected:
             raise ValueError("The installed Arbol Browser selection and receipt differ.")
+        stable_record = registry_path / 'arbol-browser' / build / 'build.json'
+        if stable_record.exists():
+            stable = _read_object(stable_record)
+            if stable.get('installedAt') and stable.get('productionRelease', {}).get('imageSha256') == digest:
+                record = {**record, 'installedAt': stable['installedAt']}
         yield _entry("arbol-browser", build, record, receipt=receipt), record
 
 
@@ -252,8 +264,42 @@ def _refresh(home: Path, registries: Path) -> Path:
         for build, failure in deployment_failures(arbol_registry, component).items():
             if row := rows.get((component, build)):
                 row["deploymentFailure"] = failure
+    from .driver_admission import COMPONENTS as drivers, read
+    from .release_activation import browser_rows, driver_rows, native_rows
+
+    selected = {component: build for (component, build), row in rows.items() if row['current']}
+    for component in drivers:
+        for path in (registries / 'arbol' / component).glob('*/release-install.json'):
+            build = _record_name(path.parent.name, _BROWSER_NUMBER)
+            receipt = read(path)
+            if receipt['component'] != component or receipt['build'] != build:
+                raise ValueError('Driver release receipt identity changed.')
+            entry = rows.setdefault((component, build), {'component': component, 'build': build,
+                'current': False, 'description': DESCRIPTIONS.get(component, component),
+                'timestamp': _timestamp(receipt['installedAt']), 'timestampSource': 'installReceipt'})
+            entry.update(installedAt=_timestamp(receipt['installedAt']), sourceCommit=receipt['sourceCommit'])
+    restart = []
+    for (component, build), row in rows.items():
+        row['activationState'] = 'selected' if row['current'] else 'superseded'
+        if component in drivers and int(build, 16) > int(selected.get(component, '0'), 16) and row.get('installedAt'):
+            row['activationState'] = 'awaitingSelection'
+    inspection_errors = []
+    for component, build in sorted(selected.items()):
+        try:
+            if component in NATIVE_APPLICATIONS:
+                restart.extend(native_rows(home, component, build))
+            elif component == 'arbol-browser':
+                restart.extend(browser_rows(home, build))
+            elif component in drivers:
+                targets = [b for (c, b), row in rows.items() if c == component and row['activationState'] == 'awaitingSelection']
+                if targets:
+                    restart.extend(driver_rows(home, component, build, max(targets, key=lambda b: int(b, 16))))
+        except (OSError, ValueError, subprocess.SubprocessError) as error:
+            inspection_errors.append({'component': component, 'reason': str(error)})
     ordered = sorted(rows.values(), key=lambda row: (not row["current"], row["component"], -int(row["build"], 16)))
-    current = {"schemaVersion": 1, "builds": ordered}
+    current = {"schemaVersion": 1, "builds": ordered, "restartNeeded": sorted(restart, key=lambda r: (r['component'], r['instance']))}
+    if inspection_errors:
+        current['restartInspectionErrors'] = inspection_errors
     if current == existing and path.is_file():
         return path
     data = json.dumps(current, ensure_ascii=False, indent=2) + "\n"
