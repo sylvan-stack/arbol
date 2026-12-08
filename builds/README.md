@@ -74,8 +74,10 @@ from the shared checkout of `arbol-app`.
 
 The installed apps are in the hidden `~/.arbol`, where Finder, Spotlight and the
 Dock do not show them. `python3 scripts/install_proxy_apps.py` writes a proxy app
-into `~/Applications` for each bundle in `~/.arbol/apps/`, for the Arbol Browser
-and for the Arbol Design System preview (ARC-5.18). A proxy app starts the app
+into `~/Applications` for each bundle in `~/.arbol/apps/`, the resident Arbol App,
+the Arbol Browser and the Arbol Design System preview (ARC-5.18). **Arbol App**
+opens the oak menu in the menu bar. **Seqoya Lab** opens the Lab window. Both
+use the installed Seqoya Lab bundle from the same Build. A proxy app starts the app
 from its installed place, so it always starts the stable Build installed last.
 Run the script again after a new app or a changed icon.
 

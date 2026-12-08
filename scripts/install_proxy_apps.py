@@ -26,6 +26,7 @@ from typing import NamedTuple
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 from arbol_builds.config import bundle_info  # noqa: E402
 from arbol_installation.paths import (  # noqa: E402
+    app_bundle,
     apps_directory,
     browser_launcher,
     browser_mounts,
@@ -101,11 +102,17 @@ def browser_icon() -> Path | None:
 
 
 def installed_apps() -> list[ProxyApp]:
-    """One proxy app for each installed app: the bundles of ~/.arbol/apps, the Browser and the Design System."""
+    """Include native bundles, the resident Arbol App menu, the Browser and the Design System."""
     apps = [
         ProxyApp(bundle.stem, f"/usr/bin/open {shlex.quote(str(bundle))}", bundle_icon(bundle))
         for bundle in sorted(apps_directory().glob("*.app"))
     ]
+    tray_host = app_bundle("Seqoya Lab")
+    if tray_host.is_dir() and not app_bundle("Arbol App").exists():
+        # A normal reopen raises Seqoya. Deliver --show-tray to a fresh invocation so that
+        # the resident lock can forward it to the existing menu or start the tray on first use.
+        start = f"/usr/bin/open -n -g {shlex.quote(str(tray_host))} --args --show-tray"
+        apps.append(ProxyApp("Arbol App", start, bundle_icon(tray_host)))
     launcher = browser_launcher()
     if launcher.is_file():
         start = BROWSER_START.format(launcher=shlex.quote(str(launcher)))
