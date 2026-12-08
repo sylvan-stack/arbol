@@ -8,6 +8,7 @@ private struct RestrictionGroup: Identifiable {
         case postToolUse = "PostToolUse"
         case userPromptSubmit = "UserPromptSubmit"
         case stop = "Stop"
+        case sessionEnd = "SessionEnd"
         case preCommit = "pre-commit"
         case prePush = "pre-push"
     }
@@ -98,6 +99,15 @@ private struct RestrictionGroup: Identifiable {
         .init(id: "agent_policy__forester__restrict_linked_pushes_to_origin", label: "Restrict linked worktree pushes to origin",
               detail: "Limits pushes from linked worktrees to origin at its configured address.",
               fallback: { true }, hooks: [.preToolUse, .prePush]),
+        .init(id: "agent_policy__forester__require_clean_finished_release", label: "Require a clean territory for a finished release",
+              detail: "Refuses forester release --reason finished while the territory has uncommitted files. Off releases the booking and leaves those files in the checkout.",
+              fallback: { true }),
+        .init(id: "agent_policy__forester__checkpoint_stopped_releases", label: "Checkpoint and restore files on a stopped release",
+              detail: "Saves the uncommitted files of a booking released as stopped or by its session ending, then restores the checkout. Off leaves the files in place.",
+              fallback: { true }, hooks: [.sessionEnd]),
+        .init(id: "agent_policy__forester__require_booking_for_checkpoint_apply", label: "Require a covering booking to apply a checkpoint",
+              detail: "Refuses forester checkpoint apply for files outside the bookings of the session. Off applies them unless another session has booked them.",
+              fallback: { true }),
         .init(id: "agent_policy__forester__show_build_output_reminder", label: "Show build output reminder",
               detail: "Reminds the agent once per session where to put temporary builds and when they are cleaned up.",
               fallback: { true }, hooks: [.preToolUse]),
