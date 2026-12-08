@@ -136,7 +136,19 @@ private struct RestrictionGroup: Identifiable {
               detail: "Asks for file and line references or document sections in research and reviews.", fallback: { false }),
         .init(id: systemInstructionsKey + "__require_migration_rollback", label: "Require a rollback plan for migrations",
               detail: "Asks Steady agents to explain recovery before applying a schema or data migration.",
-              fallback: { false })
+              fallback: { false }),
+        .init(id: systemInstructionsKey + "__require_specified_behavior", label: "Require specified behavior",
+              detail: "Pauses planning when the requested behavior has no specification. Applies at Steady Intake, in Forester Cue Cards, and in forester instructions.",
+              fallback: { true }),
+        .init(id: systemInstructionsKey + "__check_owner_goal_conflicts", label: "Pause on an Owner Goal conflict",
+              detail: "Asks the owner to resolve a conflict with an active Owner Goal. Applies at Steady Intake, in Forester Cue Cards, and in forester instructions.",
+              fallback: { true }),
+        .init(id: systemInstructionsKey + "__limit_delivery_scope", label: "Limit delivery to agreed work",
+              detail: "Keeps delivery Beats within the agreed implementation and Build. Applies at Steady Intake, in Forester Cue Cards, and in forester instructions.",
+              fallback: { true }),
+        .init(id: systemInstructionsKey + "__separate_extra_work", label: "Keep extra work out of delivery dependencies",
+              detail: "Keeps extra testing, review, and qualification outside the delivery order. Applies at Steady Intake, in Forester Cue Cards, and in forester instructions.",
+              fallback: { true })
     ])
 
     static let all = [forester, systemInstructions, builds]
