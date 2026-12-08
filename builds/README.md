@@ -11,13 +11,10 @@ uv run --no-sync python scripts/install_builds.py
 
 The install command puts the tool into `~/.arbol/tools/arbol-builds/`, together with `arbol-agents` and the same pinned standalone CPython 3.14.8 that every Build carries (`scripts/python-distribution.json`; the archive is taken from `~/.cache/arbol-driver-build/python` and checked by its SHA-256, or downloaded once). It compiles that Python's standard library and the tool, and writes the programs `~/.arbol/bin/arbol-builds` and `~/.arbol/bin/arbol-agents`, which start the tool with that Python; the maintenance launch agent names only `~/.arbol` paths and logs to `~/.arbol/state/arbol-builds/`. Nothing is written in `~/.local`, `~/Applications` or `~/Library/Application Support` (ARC-5.12 to ARC-5.16). `--bin-dir /absolute/path` installs into another folder, with the tool in its `.arbol-builds/`; the path must not contain a space or a `#` and must be short, because both global tools and every launcher name their Python in their first line. Such a folder is refused before anything changes. Installing again stages and compiles the tool, its shared installation package and the agent records tool, replaces each package with rollback if its staging cannot commit, writes the global entry points, and rewrites every launcher already in that folder with the current launcher code, keeping the component and the registry each one serves, launchers written by the earlier Node.js tool included (BLD-D14). Other files there are left as they are. One install runs at a time, and it removes what a stopped install left behind: unpacking and staging folders, and temporary program and launcher files whose writer has ended. A step it is stopped in is undone, including the processes it started. Run the first install, which replaces Node.js launchers, while no component is starting: a Node.js launcher that starts at the moment it is rewritten can fail once with a Node.js error. `bin/arbol-builds` starts the tool from this checkout, with the checkout's development Python; launchers it writes name that Python until the next install rewrites them.
 
-Installed Build records go in `~/.arbol/builds/arbol/`, stable payloads in `~/.arbol/builds/arbol-stable/`; `~/Builds` holds
-candidates only. `scripts/relocate_installation.py check|apply` moves an installation made before 1 December 2026
-from `~/Builds/registries/` and `~/.local/lib/sylvan-stack/arbol/` once, in exclusive maintenance. For an
-isolated current trial, set `--registry-dir` and `--bin-dir` to separate
-subdirectories of a fresh private `~/Builds/sylvan-stack/<repo>/<run-id>/`.
-For a disposable trial, use subdirectories of a directory created with
-`mktemp -d`. Keep the report in the component's artifact corpus.
+Installed Build records go in `~/.arbol/builds/arbol/`, stable payloads in
+`~/.arbol/builds/arbol-stable/`. Neither depends on temporary output. New builds
+allocate private workspaces; they do not need `~/Builds`. The relocation command
+still recognizes the former installed registry for older installations.
 
 ```sh
 arbol-builds build arbol-claude-driver
@@ -36,10 +33,21 @@ arbol-builds prune --unused
 Builds use the shared component checkout by default. Set `build --repo <folder>`
 to select a specific checkout. Set `~/.arbol/build-sources.json` to a JSON map
 of component names to absolute checkout paths to use compatibility sources
-for Builder Manager and CLI builds. An explicit `--repo` takes precedence. Without directory options, `build` allocates
-a private run under `~/Builds/arbol-candidates/<component>/` and prints the
-numbered `buildFolder` path. The tool retains the run for one hour after
-packaging. Active leases protect packaging and promotion from cleanup.
+for Builder Manager and CLI builds. An explicit `--repo` takes precedence. Without directory options, `build` registers its own private workspace and reports the
+numbered `buildFolder` path. `arbol-builds workspace run <component> -- <command>`
+gives a shell recipe a `BUILD_DIR` and an inherited lease. Use this only for disposable
+output; keep reports needed later outside that directory. Do not construct a path from
+a component name. For a live numbered log use `arbol-builds workspace log <component> <run>`.
+
+`arbol-builds cleanup dry-run` reports what would be reclaimed and why other runs
+are protected. `cleanup status` gives totals; neither is a request to delete files.
+The maintenance job considers only registered runs. Under disk pressure (over
+10 GB of registered output) it tries oldest eligible runs first. Otherwise it
+waits for two idle hours. A completed run always has at least five minutes of
+grace. `cleanup keep <run> --minutes <5–60>` sets a total hold from completion,
+not an extension from the current time. Leases and unresolved usage protect a run
+regardless of age. An unregistered directory is not disposable just because it
+is under `~/Builds` or has a familiar name.
 
 Use `arbol-builds build <component> --stable-candidate` followed by
 `arbol-builds promote <buildFolder>` to install the exact packaged build

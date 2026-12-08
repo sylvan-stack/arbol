@@ -1,6 +1,5 @@
 """The command line of arbol-builds (BLD-0, "Building, withdrawing, pruning" and the Interface)."""
 
-import asyncio
 import json
 import os
 import pwd
@@ -19,10 +18,11 @@ from arbol_installation.build_output import (
     evidence_destination,
     release_run,
     save_evidence,
-    sweep,
 )
+from arbol_installation.paths import build_workspaces
 
-from .candidates import allocate_run, candidate_lease, clean_candidates
+from . import workspaces
+from .candidates import allocate_run, archive_build, candidate_lease, managed_run
 from .config import JS_SPACE, component_name, default_repository, locations
 from .launcher import json_line, standard_descriptors, write_all
 from .service import (
@@ -44,7 +44,9 @@ from .unused import prune_browser_releases, prune_unused
 
 USAGE = ("arbol-builds build <component> [--repo <folder>] [--release-to <new-evidence-directory>] "
          "[--browser-release <review-commit>] [--check <name>] [--package-only | --stable-candidate] "
-         "| promote <candidate-folder> [--unit-tests] | catalog | maintenance | list [<component>] | show <component>[@<build>] "
+         "| promote <candidate-folder> [--unit-tests] | catalog | maintenance "
+         "| workspace run <component> -- <command> | workspace log <component> <run> "
+         "| cleanup status | cleanup dry-run | cleanup run | cleanup keep <run-directory> --minutes <5-60> | list [<component>] | show <component>[@<build>] "
          "| rollback <component>@<build> --reason <text> [--to <build>] [--already-restored] "
          "| withdraw <component>@<build> --reason <text> "
          "| lock <component>@<build> | unlock <component>@<build> | prune <component> --keep <n> | prune --unused "
@@ -145,11 +147,56 @@ def main(args: list[str]) -> int:
             from .stable_catalog import refresh
             home = Path.home()
             if args == ["maintenance"]:
-                removed = clean_candidates(home)
-                asyncio.run(sweep(home, installed=True))
-                output({"removed": removed, "catalog": str(refresh(home))})
+                from .cleanup import sweep
+                try:
+                    cleaned = sweep(home, dry_run=False)
+                except (OSError, ValueError, subprocess.SubprocessError) as error:
+                    cleaned = {"error": str(error)}  # A failed pass must not stop the catalog refresh.
+                output({"removed": cleaned.get("removed", []), "cleanup": cleaned, "catalog": str(refresh(home))})
             else:
                 output({"catalog": str(refresh(home))})
+            return 0
+        if args[:2] == ["workspace", "run"]:
+            if len(args) < 5 or args[3] != "--":
+                raise ValueError("Usage: arbol-builds workspace run <component> -- <command> [argument ...].")
+            component = component_name(args[2])
+            home = Path(pwd.getpwuid(os.getuid()).pw_dir).resolve()
+            run = allocate_run(home, component)
+            with candidate_lease(run, component, home, building=True) as lease:
+                print(f"Temporary build output: {run}", file=sys.stderr, flush=True)
+                protected = (home / ".arbol", home / ".mycel/builds", home / "Builds", run.parent)
+                profile = "(version 1) (allow default) " + " ".join(
+                    f"(deny file-write* (subpath {json.dumps(str(folder))}))" for folder in protected
+                ) + f" (allow file-write* (subpath {json.dumps(str(run))}))"
+                result = subprocess.run(["/usr/bin/sandbox-exec", "-p", profile, *args[4:]],
+                                        env={**os.environ, "BUILD_DIR": str(run)}, pass_fds=(lease,))
+                workspaces.finish(home, run, "disposable")
+                return result.returncode if result.returncode >= 0 else 128 - result.returncode
+        if args[:2] == ["workspace", "log"] and len(args) == 4:
+            home = Path(pwd.getpwuid(os.getuid()).pw_dir).resolve()
+            component = component_name(args[2])
+            run = Path(args[3])
+            managed_run(run, component, home)
+            logs = [path for path in (run / "registry" / component).glob("*/build.log")
+                    if re.fullmatch(r"[1-9a-f][0-9a-f]{0,15}", path.parent.name)
+                    and path.resolve(strict=True) == path and path.is_file()]
+            output({"path": str(logs[0]) if len(logs) == 1 else None})
+            return 0
+        if args[:1] == ["cleanup"]:
+            from .cleanup import sweep
+            home = Path(pwd.getpwuid(os.getuid()).pw_dir).resolve()
+            if args[1:] in (["status"], ["dry-run"]):
+                output(sweep(home, dry_run=True, detail=args[1] == "dry-run"))
+            elif args[1:] == ["run"]:
+                output(sweep(home, dry_run=False, detail=True))
+            else:
+                words, values = options(args[1:], ["--minutes"])
+                minutes = values.get("--minutes", "")
+                if len(words) != 2 or words[0] != "keep" or re.fullmatch(r"[0-9]{1,2}", minutes) is None:
+                    raise ValueError("Usage: arbol-builds cleanup status | dry-run | run | keep <run-directory> --minutes <5-60>.")
+                from .workspaces import hold
+                kept = hold(home, Path(words[1]).expanduser().absolute(), int(minutes))
+                output({"run": str(kept.path), "holdMinutes": kept.hold_minutes})
             return 0
         if args[:1] == ["rollback"]:
             words, values = options(args[1:], ["--reason", "--to", "--already-restored"], {"--already-restored"})
@@ -271,16 +318,23 @@ def main(args: list[str]) -> int:
             owner = Path(pwd.getpwuid(os.getuid()).pw_dir).resolve()
             builds = owner / "Builds"
             allocated = None
-            if not {"--registry-dir", "--bin-dir"} & values.keys() and "--release-to" not in values:
+            if not {"--registry-dir", "--bin-dir"} & values.keys():
                 allocated = allocate_run(owner, component)
                 paths.registry = str(allocated / "registry")
                 paths.bin = str(allocated / "bin")
                 print(f"Temporary build output: {allocated}", file=sys.stderr, flush=True)
             destinations = {Path(path).resolve() for path in (paths.registry, paths.bin)}
+            workspace_root = build_workspaces(owner)
+            if any(path.is_relative_to(workspace_root) for path in destinations):
+                workspace = Path(paths.registry).parent
+                if (Path(paths.registry) != workspace / "registry" or Path(paths.bin) != workspace / "bin"
+                        or workspaces.registered(owner, workspace) is None):
+                    raise ValueError("Build output must use the registry and bin of a registered workspace.")
+                managed_run(workspace, component, owner)
             if (contains_path(builds / "registries", destinations)
-                    or any(path.is_relative_to(owner) and
+                    or any(path.is_relative_to(owner) and not path.is_relative_to(workspace_root) and
                            (path == builds or not path.is_relative_to(builds)) for path in destinations)):
-                raise ValueError("Use --registry-dir and --bin-dir inside a fresh temporary run under ~/Builds.")
+                raise ValueError("Use --registry-dir and --bin-dir inside a fresh temporary run.")
             review = values.get("--browser-release")
             if review is not None and (component != "arbol-browser" or "--release-to" in values):
                 raise ValueError("--browser-release requires an isolated Browser Build whose artifacts stay in the run.")
@@ -293,12 +347,12 @@ def main(args: list[str]) -> int:
             if "--release-to" in values:
                 registry = Path(paths.registry)
                 run = registry.parent
-                if (not {"--registry-dir", "--bin-dir"} <= values.keys() or registry.name != "registry"
+                if ((allocated is None and not {"--registry-dir", "--bin-dir"} <= values.keys()) or registry.name != "registry"
                         or Path(paths.bin) != run / "bin"):
                     raise ValueError("--release-to requires isolated registry and bin siblings in one new run.")
                 if contains_path(run, {Path(paths.repo or default_repository(component)).resolve()}):
                     raise ValueError("The Build's source must be outside a run that will be released.")
-                run_info = empty_run(home, run)
+                run_info = run.lstat() if allocated is not None else empty_run(home, run)
                 archive = evidence_destination(home, Path(values["--release-to"]))
             stop = Stop(check_group_exit=archive is not None)
 
@@ -307,12 +361,14 @@ def main(args: list[str]) -> int:
 
             previous = {name: signal.signal(name, request) for name in (signal.SIGINT, signal.SIGTERM)}
             try:
-                lease: AbstractContextManager[None] = nullcontext()
+                lease: AbstractContextManager[int | None] = nullcontext()
                 candidate_run = Path(paths.registry).parent if stable_candidate else None
-                managed = allocated or candidate_run
+                managed = allocated or candidate_run or (Path(paths.registry).parent if any(
+                    path.is_relative_to(workspace_root) for path in destinations) else None)
                 if managed is not None:
                     lease = candidate_lease(managed, component, owner, building=True)
-                with lease:
+                with lease as stop.lease:
+                    stop.workspace = managed
                     if candidate_run is not None and (component == "arbol" or review is not None):
                         repo = Path(paths.repo or default_repository(component))
                         commit = browser_reviewed_commit(owner, review) if review is not None else None
@@ -320,6 +376,11 @@ def main(args: list[str]) -> int:
                     record = build_component(component, paths, stop, browser_release_review=review,
                                              additional_check=values.get("--check"), package_only="--package-only" in values,
                                              stable_candidate=stable_candidate)
+                    if managed is not None and workspaces.registered(owner, managed) is not None:
+                        folder = Path(paths.registry) / component / record["build"]
+                        archive_build(owner, managed, component, record["build"])
+                        if archive is not None and managed == allocated:
+                            save_evidence(home, archive, folder / "build.json", folder / "build.log")
             finally:
                 for name, handler in previous.items():
                     signal.signal(name, handler)
@@ -329,9 +390,11 @@ def main(args: list[str]) -> int:
                     if stop.requested or not stop.groups_ended:
                         raise ValueError("The Build did not confirm that all command groups ended normally.")
                     folder = Path(paths.registry) / component / record["build"]
-                    save_evidence(home, archive, folder / "build.json", folder / "build.log")
+                    if run != allocated:
+                        save_evidence(home, archive, folder / "build.json", folder / "build.log")
                     cleanup["evidence"] = str(archive)
-                    cleanup["queued"] = str(release_run(home, run, archive / "build.json", expected=run_info))
+                    cleanup["queued"] = str(run if run == allocated else release_run(
+                        home, run, archive / "build.json", expected=run_info))
                 except (OSError, ValueError) as error:
                     cleanup["error"] = str(error)
                 output({**record, "runRelease": cleanup})
