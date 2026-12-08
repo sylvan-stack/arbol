@@ -35,6 +35,16 @@ private struct RestrictionGroup: Identifiable {
     private static let oldCueCards = "agent_policy__cue_cards"
     private static let oldNativeLaunches = "agent_policy__native_launches"
     private static let oldEditing = "agent_policy__editing"
+    // Bookings and edit checks are deprecated (FOR-D149). Saved values of their switches stay out of the list of other flags.
+    private static let retired = [
+        oldEditing + "__require_intention",
+        "agent_policy__forester__require_edit_booking",
+        "agent_policy__forester__report_unbooked_shell_edits",
+        "agent_policy__forester__report_shell_edits_outside_intention",
+        "agent_policy__forester__send_shell_edit_reports",
+        "agent_policy__forester__interrupt_kimi_shell_reports",
+        "agent_policy__forester__require_booking_for_checkpoint_apply",
+    ]
     static let forester = Self(id: "agent_policy__forester", label: "Forester", rules: [
         .init(id: "agent_policy__forester__run", label: "Run Forester",
               detail: "Runs automatic checks and prepares Cue Cards. Session and prompt tracking continue when paused.",
@@ -42,9 +52,6 @@ private struct RestrictionGroup: Identifiable {
         .init(id: "agent_policy__forester__feed", label: "Publish Forester Feed",
               detail: "Publishes new Feed posts. Ledger recording and existing posts stay available when paused.",
               fallback: { true }, hooks: [.all]),
-        .init(id: oldEditing + "__require_intention", label: "Require an open Intention",
-              detail: "Checks booked edits before they run and reports shell changes outside the Intention.", fallback: { true },
-              previousGroupKeys: [oldEditing + "__group_override"], hooks: [.preToolUse, .postToolUse]),
         .init(id: oldNativeLaunches + "__require_app_request", label: "Require request to launch Arbol apps",
               detail: "Requires an owner request before launching Elma, Seqoya, or Willo.",
               fallback: { true }, previousGroupKeys: [oldNativeLaunches + "__group_override"], hooks: [.preToolUse]),
@@ -60,15 +67,6 @@ private struct RestrictionGroup: Identifiable {
         .init(id: "agent_policy__forester__wait_for_kimi_read_receipts", label: "Wait for Kimi read receipts",
               detail: "Waits up to half a second for late read receipts when Kimi checks for unread Cue Cards.",
               fallback: { true }, hooks: [.stop]),
-        .init(id: "agent_policy__forester__report_unbooked_shell_edits", label: "Report unbooked shell edits",
-              detail: "Reports shell changes to files that no session has booked.",
-              fallback: { true }, hooks: [.postToolUse]),
-        .init(id: "agent_policy__forester__report_shell_edits_outside_intention", label: "Report shell edits outside the Intention",
-              detail: "Reports shell changes to booked files outside the required Intention.",
-              fallback: { true }, hooks: [.postToolUse]),
-        .init(id: "agent_policy__forester__require_edit_booking", label: "Require a booking for direct edits",
-              detail: "Requires a booking before a tool edits an unbooked file. Other sessions’ bookings stay protected.",
-              fallback: { true }, hooks: [.preToolUse]),
         .init(id: "agent_policy__forester__require_cue_reading", label: "Require stale and overflow Cue Card reading",
               detail: "Makes current source ranges and overflow files required reading. Off delivers them as optional references.",
               fallback: { true }, hooks: [.userPromptSubmit, .stop]),
@@ -105,27 +103,18 @@ private struct RestrictionGroup: Identifiable {
         .init(id: "agent_policy__forester__checkpoint_stopped_releases", label: "Checkpoint and restore files on a stopped release",
               detail: "Saves the uncommitted files of a booking released as stopped or by its session ending, then restores the checkout. Off leaves the files in place.",
               fallback: { true }, hooks: [.sessionEnd]),
-        .init(id: "agent_policy__forester__require_booking_for_checkpoint_apply", label: "Require a covering booking to apply a checkpoint",
-              detail: "Refuses forester checkpoint apply for files outside the bookings of the session. Off applies them unless another session has booked them.",
-              fallback: { true }),
         .init(id: "agent_policy__forester__require_registered_publication_route", label: "Require the registered checkout and default branch to publish",
               detail: "Refuses a new forester commit plan made with other Mycel settings or on a branch that publishes elsewhere than the default branch. Off accepts both.",
               fallback: { true }),
         .init(id: "agent_policy__forester__require_beat_step_for_managed_code", label: "Require a Beat step for Mycel-enabled code",
               detail: "Requires a Beat booking and a named plan step for an Intention on Mycel-enabled code. Off also accepts an Intention without a step.",
-              fallback: { true }, hooks: [.preToolUse, .postToolUse]),
+              fallback: { true }),
         .init(id: "agent_policy__forester__require_matching_requirement_origin", label: "Require a matching requirement Origin",
               detail: "Requires an Origin that resolves to a requirement named by the plan step. Off accepts a Step Intention without one.",
-              fallback: { true }, hooks: [.preToolUse, .postToolUse]),
+              fallback: { true }),
         .init(id: "agent_policy__forester__show_build_output_reminder", label: "Show build output reminder",
               detail: "Reminds the agent once per session where to put temporary builds and when they are cleaned up.",
-              fallback: { true }, hooks: [.preToolUse]),
-        .init(id: "agent_policy__forester__send_shell_edit_reports", label: "Send shell edit reports after commands",
-              detail: "Tells Claude Code, Codex, and Pi when a shell command edits files outside its booking or Intention.",
-              fallback: { true }, hooks: [.postToolUse]),
-        .init(id: "agent_policy__forester__interrupt_kimi_shell_reports", label: "Interrupt Kimi for shell reports",
-              detail: "Queues shell reports and pauses Kimi’s next tool call or turn completion to deliver them.",
-              fallback: { true }, hooks: [.preToolUse, .postToolUse, .stop])
+              fallback: { true }, hooks: [.preToolUse])
     ])
 
     private static let systemInstructionsKey = "agent_policy__system_instructions"
@@ -156,7 +145,7 @@ private struct RestrictionGroup: Identifiable {
         let previous = [oldCueCards, oldNativeLaunches, oldEditing].flatMap { key in
             [key, key + "__group_override", key + "__last_position"]
         }
-        return Set(current + previous)
+        return Set(current + previous + retired)
     }()
 
     private static var cueSettingsFolder: URL {
