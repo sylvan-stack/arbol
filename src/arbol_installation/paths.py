@@ -3,8 +3,9 @@
 Every installed program, registry, Build, tool, launcher and app bundle is under `~/.arbol` (ARC-5.12 to
 ARC-5.16): launchers in `bin/`, registries and installed Builds in `builds/`, tools with their runtimes in
 `tools/<tool>/`, app bundles in `apps/` and each tool's private state in `state/<tool>/`. Nothing is created
-in `~/.local`, `~/Applications` or `~/Library/Application Support`. The `legacy_*` places are where the
-installation was before 1 December 2026; only the one-time relocation reads them.
+in `~/.local` or `~/Library/Application Support`, and in `~/Applications` only the proxy apps that start the
+installed apps (ARC-5.18). The `legacy_*` places are where the installation was before 1 December 2026; only the
+one-time relocation reads them.
 """
 
 import os
@@ -88,6 +89,12 @@ def apps_directory(home: Path | None = None) -> Path:
 
 def app_bundle(name: str, home: Path | None = None) -> Path:
     return apps_directory(home) / f"{name}.app"
+
+
+def proxy_apps_directory(home: Path | None = None) -> Path:
+    """The owner's Applications folder. It holds one proxy app for each installed app, so that Finder, Spotlight
+    and the Dock can start the app; the app itself stays in `apps/` (ARC-5.18)."""
+    return _account(home) / "Applications"
 
 
 def browser_launcher(home: Path | None = None) -> Path:

@@ -72,6 +72,13 @@ of Seqoya Lab, and puts all three earlier bundles back when a step fails.
 Arbol Builder Manager is the component `arbol-builder-manager`. Both build
 from the shared checkout of `arbol-app`.
 
+The installed apps are in the hidden `~/.arbol`, where Finder, Spotlight and the
+Dock do not show them. `python3 scripts/install_proxy_apps.py` writes a proxy app
+into `~/Applications` for each bundle in `~/.arbol/apps/`, for the Arbol Browser
+and for the Arbol Design System preview (ARC-5.18). A proxy app starts the app
+from its installed place, so it always starts the stable Build installed last.
+Run the script again after a new app or a changed icon.
+
 Explicit `--registry-dir` and `--bin-dir` options still select a caller-managed
 run. The installed registry is protected from build output and run release.
 Maintenance and selection default to `~/.arbol/builds/arbol/` and
