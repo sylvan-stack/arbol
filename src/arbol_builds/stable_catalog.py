@@ -299,7 +299,7 @@ def _refresh(home: Path, registries: Path) -> Path:
             inspection_errors.append({'component': component, 'reason': str(error)})
             for previous in existing.get('restartNeeded', []):
                 if previous.get('component') == component:
-                    restart.append({**previous, 'actionable': False,
+                    restart.append({**previous, 'actionable': False, 'actionKind': None,
                                     'reason': 'Last reported instance; current status could not be verified.'})
     ordered = sorted(rows.values(), key=lambda row: (not row["current"], row["component"], -int(row["build"], 16)))
     current = {"schemaVersion": 1, "builds": ordered, "restartNeeded": sorted(restart, key=lambda r: (r['component'], r['instance']))}

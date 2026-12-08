@@ -46,6 +46,7 @@ USAGE = ("arbol-builds build <component> [--repo <folder>] [--release-to <new-ev
          "[--browser-release <review-commit>] [--check <name>] [--package-only | --stable-candidate] "
          "| release <component> [--commit <merged-sha>] [--repo <folder>] [--browser-release <review>] "
          "| activate <component>@<stable-build> --instance <identity> --running-build <build> "
+         "| switch-after-work <driver>@<build> --instance <invocation> --running-build <build> "
          "| select-driver <component>@<build> | promote <candidate-folder> [--unit-tests] | catalog | maintenance "
          "| workspace run <component> -- <command> | workspace log <component> <run> "
          "| cleanup status | cleanup dry-run | cleanup run | cleanup keep <run-directory> --minutes <5-60> "
@@ -163,16 +164,17 @@ def main(args: list[str]) -> int:
                 os.close(saved)
             output(result)
             return 0
-        if args[:1] in (['activate'], ['select-driver']):
-            activate_instance = args[0] == 'activate'
+        if args[:1] in (['activate'], ['switch-after-work'], ['select-driver']):
+            activate_instance = args[0] != 'select-driver'
             keys = ['--instance', '--running-build'] if activate_instance else []
             words, values = options(args[1:], keys)
             if len(words) != 1 or words[0].count('@') != 1 or set(values) != set(keys):
                 raise ValueError(USAGE)
             component, build = words[0].split('@')
             if activate_instance:
-                from .release_activation import activate
-                output(activate(Path.home(), component, build, values['--instance'], values['--running-build']))
+                from .release_activation import activate, switch_after_work
+                operation = switch_after_work if args[0] == 'switch-after-work' else activate
+                output(operation(Path.home(), component, build, values['--instance'], values['--running-build']))
             else:
                 from .component_release import select_driver
                 from .stable_catalog import refresh

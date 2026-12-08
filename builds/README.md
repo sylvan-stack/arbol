@@ -56,7 +56,12 @@ Read the structured receipt (`transactionId`, `installedAt`, `selectionState`); 
 alone does not prove that a running instance switched. Driver registration can precede
 safe cohort selection. Maintenance retries pending guarded selections without forcing
 running work to quit. The catalog reports observed restart needs separately from install
-history. Use the tray for supported instance-specific activation and its impact notice.
+history. A verified active Driver invocation with a still-valid registered successor offers
+**Switch after current work**. This request watches for completion for up to 30 seconds
+and asks the normal guarded selector to admit new invocations on the new Build. If work
+continues, the existing maintenance retry remains queued. It never interrupts or restarts
+a Driver. A Browser image-use guard alone cannot authorize a profile restart; such rows
+stay informational. Use the tray for supported instance-specific activation and its impact notice.
 The existing `build --stable-candidate` and `promote` commands remain available for
 explicit candidate workflows. `arbol-builds catalog` refreshes the projection on demand.
 
