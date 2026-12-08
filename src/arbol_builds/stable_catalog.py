@@ -297,6 +297,10 @@ def _refresh(home: Path, registries: Path) -> Path:
                     restart.extend(driver_rows(home, component, build, max(targets, key=lambda b: int(b, 16))))
         except (OSError, ValueError, subprocess.SubprocessError) as error:
             inspection_errors.append({'component': component, 'reason': str(error)})
+            for previous in existing.get('restartNeeded', []):
+                if previous.get('component') == component:
+                    restart.append({**previous, 'actionable': False,
+                                    'reason': 'Last reported instance; current status could not be verified.'})
     ordered = sorted(rows.values(), key=lambda row: (not row["current"], row["component"], -int(row["build"], 16)))
     current = {"schemaVersion": 1, "builds": ordered, "restartNeeded": sorted(restart, key=lambda r: (r['component'], r['instance']))}
     if inspection_errors:

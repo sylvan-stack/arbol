@@ -13,7 +13,7 @@ from pathlib import Path
 
 from arbol_installation.paths import build_registry
 
-from .candidates import allocate_run, candidate_lease
+from .candidates import allocate_run, archive_build, candidate_lease
 from .config import NATIVE_APPLICATIONS, Locations, component_name, default_repository
 from .driver_admission import COMPONENTS as DRIVERS
 from .promotion import (
@@ -257,9 +257,7 @@ def _release(home: Path, component: str, values: dict[str, str]) -> dict:
         finally:
             for sig, handler in previous.items():
                 signal.signal(sig, handler)
-        from . import candidates
-        if archive := getattr(candidates, 'archive_build', None):
-            archive(home, run, component, record['build'])
+        archive_build(home, run, component, record['build'])
         if record['status'] != 'working':
             raise ValueError(f"Packaging failed for {component}@{record['build']}; inspect its build.log in {run}.")
         build = record['build']
@@ -288,9 +286,14 @@ def _release(home: Path, component: str, values: dict[str, str]) -> dict:
                     if record['outgoingCode']:
                         from .stable_catalog import installed_number
                         previous_record = registry / str(installed_number(home, component)) / 'build.json'
-                        tracked = tuple(json.loads(previous_record.read_text()).get('observedInstances', []))
-                        observed = [(app['instance'], old) for app in native_probe(native_bundles(home, component), tracked=tracked)
-                                    if (old := record['outgoingCode'].get(f"{app['id']}:{app['hash']}"))]
+                        try:
+                            tracked = tuple(json.loads(previous_record.read_text()).get('observedInstances', []))
+                            observed = [(app['instance'], old) for app in native_probe(
+                                native_bundles(home, component), tracked=tracked)
+                                if (old := record['outgoingCode'].get(f"{app['id']}:{app['hash']}"))]
+                        except (OSError, ValueError, subprocess.SubprocessError) as error:
+                            outcome['activationInspectionError'] = str(error)
+                            # No trustworthy pre-install instance: install without launching anything.
                     record['observedInstances'] = [instance for instance, _ in observed]
                     install_app(home, folder, target, record, close_running=False)
                 elif component == BROWSER:
