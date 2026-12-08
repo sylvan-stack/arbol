@@ -3,6 +3,7 @@
 import json
 import re
 import subprocess
+import time
 from pathlib import Path
 
 from arbol_installation.paths import browser_support, build_registry
@@ -177,5 +178,56 @@ def driver_rows(home: Path, component: str, running: str, target: str) -> list[d
         if custody.unknown:
             raise ValueError('Driver custody is unknown; no restart action is safe.')
         invocations = {w['invocation'] for w in custody.writers if w['phase'] == 'active' and w['payloadSha256'] == payload.digest}
-    return [row(component, key, running, target, 'A Driver invocation still holds custody.',
-                'Let the invocation finish. Do not interrupt or relaunch the Driver.', False) for key in sorted(invocations)]
+    if not invocations:
+        return []
+    reason = 'A Driver invocation still holds custody.'
+    try:
+        _driver_binding(home, component, running, target)
+    except (ValueError, OSError, KeyError) as error:
+        return [row(component, key, running, target, reason, f'Switch unavailable: {error}', False)
+                for key in sorted(invocations)]
+    return [{**row(component, key, running, target, reason,
+                   'Finish current work on its original Build. Select the registered replacement only when '
+                   'all required custody guards permit it. No Driver is stopped or started.', False),
+             'actionKind': 'selectDriverAfterWork'} for key in sorted(invocations)]
+
+
+def _driver_binding(home: Path, component: str, running: str, target: str) -> None:
+    from .component_release import registered_selection
+    from .driver_admission import COMPONENTS, fresh_install
+
+    if component not in COMPONENTS or not all(browser_release_number(b) for b in (target, running)):
+        raise ValueError('Expected exact Driver and numbered releases.')
+    registry = build_registry(home)
+    current = fresh_install(registry)
+    if not current or current['phase'] != 'complete' or not any(
+            entry['component'] == component and entry['build'] == running for entry in current['components']):
+        raise ValueError('The selected Driver cohort changed.')
+    registered_selection(registry, current, (component, target))
+
+
+def switch_after_work(home: Path, component: str, target: str, instance: str, running: str) -> dict:
+    """Expedite the already durable release request, never terminate or relaunch an invocation."""
+    from .component_release import select_driver
+    from .driver_admission import fresh_install
+    from .stable_catalog import refresh
+
+    _driver_binding(home, component, running, target)
+    if not any(r['instance'] == instance and r.get('actionKind') == 'selectDriverAfterWork'
+               for r in driver_rows(home, component, running, target)):
+        raise ValueError('The invocation cannot be verified; refresh the tray.')
+    for delay in (1, 2, 4, 8, 15):
+        time.sleep(delay)
+        current = fresh_install(build_registry(home))
+        if current and current['phase'] == 'complete' and any(
+                row['component'] == component and row['build'] == target for row in current['components']):
+            return {'status': 'selected', 'component': component, 'build': target}
+        _driver_binding(home, component, running, target)
+        if driver_rows(home, component, running, target):
+            continue
+        # Guarded selection rechecks the full cohort under its existing deployment locks.
+        result = select_driver(home, component, target)
+        refresh(home)
+        return result
+    return {'status': 'awaitingSelection', 'component': component, 'build': target,
+            'detail': 'Work continues; the registered release remains queued for guarded maintenance.'}
