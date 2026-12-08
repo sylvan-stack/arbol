@@ -120,6 +120,10 @@ private struct RestrictionGroup: Identifiable {
               detail: "Checks shared ownership in forester beat take and forester beat next. The owning chat can resume.", fallback: { true }, hooks: [.userPromptSubmit]),
         .init(id: "agent_policy__forester__reserve_saga_closure", label: "Reserve Saga closure for the owner",
               detail: "Makes forester refresh-status stop at Ready to Close once the Saga’s Arcs are Done.", fallback: { true }, hooks: [.userPromptSubmit]),
+        .init(id: "agent_policy__forester__continue_unfinished_work", label: "Continue unfinished work in opted-in chats",
+              detail: "Requests continuation after a qualifying unfinished reply in an opted-in chat. Applies at native Stop and after Pi settles.", fallback: { true }, hooks: [.stop]),
+        .init(id: "agent_policy__forester__clarify_unresolved_blocker", label: "Clarify an unresolved blocker",
+              detail: "Asks about an unclear blocker in an opted-in chat. Applies at native Stop and after Pi settles.", fallback: { true }, hooks: [.stop]),
         .init(id: "agent_policy__forester__show_build_output_reminder", label: "Show build output reminder",
               detail: "Reminds the agent once per session where to put temporary builds and when they are cleaned up.",
               fallback: { true }, hooks: [.preToolUse])
@@ -156,7 +160,9 @@ private struct RestrictionGroup: Identifiable {
               fallback: { true }),
         .init(id: systemInstructionsKey + "__separate_extra_work", label: "Keep extra work out of delivery dependencies",
               detail: "Keeps extra testing, review, and qualification outside the delivery order. Applies at Steady Intake, in Forester Cue Cards, and in forester instructions.",
-              fallback: { true })
+              fallback: { true }),
+        .init(id: systemInstructionsKey + "__require_delegation_request", label: "Require authorization to delegate",
+              detail: "Adds the delegation authorization instruction at Steady Intake and in Forester-managed native prompts.", fallback: { true })
     ])
 
     static let all = [forester, systemInstructions, builds]
