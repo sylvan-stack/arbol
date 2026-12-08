@@ -30,7 +30,17 @@ from arbol_installation.exchange_release import (
     payload_digest,
     verify_authorization,
 )
-from arbol_installation.paths import build_registry
+from arbol_installation.paths import (
+    BUILDS_TOOL,
+    build_registry,
+    launcher_directory,
+    legacy_aliases,
+    legacy_launchers,
+    legacy_library,
+    legacy_registries,
+    stable_payloads,
+    tool_directory,
+)
 
 ROLES = ("arbol", "arbol-trunk/steady", "arbol-trunk/trivial")
 NUMBER = re.compile(r"[1-9a-f][0-9a-f]*\Z")
@@ -85,7 +95,7 @@ def read_json(path: Path, expected: str) -> dict[str, Any]:
     finally:
         os.close(fd)
     if hashlib.sha256(raw).hexdigest() != expected:
-        raise RecoveryError("A release input differs from its independently approved digest.")
+        raise RecoveryError("A release input differs from its pinned digest.")
     value = json.loads(raw, object_pairs_hook=pairs, parse_constant=lambda _: (_ for _ in ()).throw(ValueError()))
     if not isinstance(value, dict):
         raise RecoveryError("The deployment attachment is not an object.")
@@ -127,53 +137,34 @@ def attachment(release_dir: Path, record: dict[str, Any], name: str, expected: s
     return read_json(path, expected)
 
 
+def writer_route(name: str) -> bool:
+    return name in ("arbol", "arbol-exchanges", "arbol-trunk", "arbol-builds") or name.startswith("arbol-trunk-")
+
+
+def check_retired_locations(home: Path) -> None:
+    """A relocated release must account for every usable writer and launcher."""
+    for base in (legacy_registries(home) / "arbol", legacy_library(home) / "stable"):
+        for role in ROLES:
+            if os.path.lexists(base / role):
+                raise RecoveryError("A retired Exchange writer directory is still present.")
+    for folder in (legacy_launchers(home), legacy_aliases(home)):
+        if os.path.lexists(folder):
+            physical(folder)
+            if any(writer_route(path.name) for path in folder.iterdir()):
+                raise RecoveryError("A retired Exchange launcher is still present.")
+
+
 @contextmanager
-def verified_deployment(release_dir: Path, release: str, manifest_sha256: str,
-                        refusal_sha256: str | None = None, *, allow_missing: bool = False,
-                        create_guards: bool = False) -> Iterator[VerifiedDeployment]:
-    """Verify a pinned deployment under locks held until the caller exits.
-
-    Only independently approved attachment hashes are accepted as inputs; a
-    verified archive alone is not independent approval. The caller must also
-    hold the admission locks when using this for the authoritative state write.
-    """
-    from archive_volume import require_archive
-
-    archive = require_archive()
-    record, actual = verify_release(release_dir, release, archive=archive)
-    manifest = attachment(release_dir, record, "exchange-deployment.json", manifest_sha256)
-    role = record.get("exchangeTransition", {}).get("role")
-    if role not in ("prior", "successor"):
-        raise RecoveryError("The archived release has no valid Exchange transition role.")
-    if role == "successor":
-        if not isinstance(refusal_sha256, str):
-            raise RecoveryError("The successor requires independently approved refusal evidence.")
-        refusal = attachment(release_dir, record, "exchange-legacy-refusal.json", refusal_sha256)
-    else:
-        if refusal_sha256 is not None:
-            raise RecoveryError("The prior deployment must not claim successor refusal evidence.")
-        refusal = None
-    if (set(manifest) != {"format", "payloads", "executables", "routes", "toolSha256", "refusalSha256"}
-            or type(manifest["format"]) is not int or manifest["format"] != 1
-            or manifest["refusalSha256"] != refusal_sha256
-            or not isinstance(manifest["payloads"], list) or not isinstance(manifest["executables"], dict)
-            or not isinstance(manifest["routes"], dict) or not isinstance(manifest["toolSha256"], str)
-            or SHA.fullmatch(manifest["toolSha256"]) is None):
-        raise RecoveryError("The approved deployment manifest is invalid.")
-    if refusal is not None and (set(refusal) != {"format", "kind", "independent", "isolated", "result", "selected", "payloads", "executables"}
-            or type(refusal["format"]) is not int or refusal["format"] != 1
-            or refusal["kind"] != "exchange-legacy-direct-refusal"
-            or refusal["independent"] is not True or refusal["isolated"] is not True or refusal["result"] != "passed"
-            or not isinstance(refusal["payloads"], list) or not isinstance(refusal["executables"], dict)):
-        raise RecoveryError("The independent legacy refusal receipt is invalid.")
+def managed_inventory(*, allow_missing: bool = False,
+                      create_guards: bool = False) -> Iterator[tuple[dict[str, Any], tuple[str, ...]]]:
+    """Inventory the managed writers and hold their selection locks through use."""
     home = Path.home()
     registry = build_registry(home)
-    stable = home / ".local/lib/sylvan-stack/arbol/stable"
-    apps = home / "Applications/Arbol/bin"
-    aliases = home / ".local/bin"
-    tool = home / ".local/lib/sylvan-stack/arbol/bin/.arbol-builds"
+    stable = stable_payloads(home)
+    launchers = launcher_directory(home)
+    tool = tool_directory(BUILDS_TOOL, home)
     with ExitStack() as stack:
-        for root in (home, registry, stable, apps, aliases, tool):
+        for root in (home, registry, stable, launchers, tool):
             physical(root)
         guarded_file(tool / ".install.lock", stack, fcntl.LOCK_SH, install=True)
         missing: list[str] = []
@@ -211,20 +202,61 @@ def verified_deployment(release_dir: Path, release: str, manifest_sha256: str,
                             guarded_file(base / ".uses" / path.name, stack, fcntl.LOCK_SH)
                             executables.update(found)
         routes: dict[str, str] = {}
-        for folder in (apps, aliases):
-            for path in sorted(folder.iterdir()):
-                if not (path.name in ("arbol", "arbol-exchanges", "arbol-trunk", "arbol-builds")
-                        or path.name.startswith("arbol-trunk-")):
-                    continue
-                key = path.relative_to(home).as_posix()
-                if path.is_symlink():
-                    routes[key] = "link:" + os.readlink(path)
-                else:
-                    raw, mode = selected_entry(path)
-                    routes[key] = f"{hashlib.sha256(raw).hexdigest()}:{mode:o}"
-        if (payloads != manifest["payloads"] or executables != manifest["executables"]
-                or routes != manifest["routes"] or payload_digest(tool) != manifest["toolSha256"]):
-            raise RecoveryError("The managed deployment differs from the approved complete inventory.")
+        check_retired_locations(home)
+        for path in sorted(launchers.iterdir()):
+            if not writer_route(path.name):
+                continue
+            key = path.relative_to(home).as_posix()
+            if path.is_symlink():
+                routes[key] = "link:" + os.readlink(path)
+            else:
+                raw, mode = selected_entry(path)
+                routes[key] = f"{hashlib.sha256(raw).hexdigest()}:{mode:o}"
+        yield {"format": 1, "payloads": payloads, "executables": executables, "routes": routes,
+               "toolSha256": payload_digest(tool), "refusalSha256": None}, tuple(missing)
+
+
+@contextmanager
+def verified_deployment(release_dir: Path, release: str, manifest_sha256: str,
+                        refusal_sha256: str | None = None, *, allow_missing: bool = False,
+                        create_guards: bool = False) -> Iterator[VerifiedDeployment]:
+    """Verify a pinned deployment under locks held until the caller exits.
+
+    The caller holds the admission locks through the authoritative state write.
+    """
+    from archive_volume import require_archive
+
+    archive = require_archive()
+    record, actual = verify_release(release_dir, release, archive=archive)
+    manifest = attachment(release_dir, record, "exchange-deployment.json", manifest_sha256)
+    role = record.get("exchangeTransition", {}).get("role")
+    if role not in ("prior", "successor"):
+        raise RecoveryError("The archived release has no valid Exchange transition role.")
+    refusal = None
+    archived_refusal = manifest.get("refusalSha256")
+    if refusal_sha256 is not None and refusal_sha256 != archived_refusal:
+        raise RecoveryError("The archived refusal evidence differs from its pin.")
+    if archived_refusal is not None:
+        if role != "successor" or not isinstance(archived_refusal, str):
+            raise RecoveryError("Invalid archived successor refusal reference.")
+        refusal = attachment(release_dir, record, "exchange-legacy-refusal.json", archived_refusal)
+    if (set(manifest) != {"format", "payloads", "executables", "routes", "toolSha256", "refusalSha256"}
+            or type(manifest["format"]) is not int or manifest["format"] != 1
+            or not isinstance(manifest["payloads"], list) or not isinstance(manifest["executables"], dict)
+            or not isinstance(manifest["routes"], dict) or not isinstance(manifest["toolSha256"], str)
+            or SHA.fullmatch(manifest["toolSha256"]) is None):
+        raise RecoveryError("The approved deployment manifest is invalid.")
+    if refusal is not None and (set(refusal) != {"format", "kind", "independent", "isolated", "result", "selected", "payloads", "executables"}
+            or type(refusal["format"]) is not int or refusal["format"] != 1
+            or refusal["kind"] != "exchange-legacy-direct-refusal"
+            or refusal["independent"] is not True or refusal["isolated"] is not True or refusal["result"] != "passed"
+            or not isinstance(refusal["payloads"], list) or not isinstance(refusal["executables"], dict)):
+        raise RecoveryError("The independent legacy refusal receipt is invalid.")
+    with managed_inventory(allow_missing=allow_missing, create_guards=create_guards) as (observed, missing):
+        if observed != {**manifest, "refusalSha256": None}:
+            raise RecoveryError("The managed deployment differs from its archived inventory.")
+        payloads, executables, routes = observed["payloads"], observed["executables"], observed["routes"]
+        launchers = launcher_directory()
         selected = {(row["component"], row["build"]) for row in record["builds"]}
         for build in record["builds"]:
             matches = [row for row in payloads if (row["role"], row["build"]) == (build["component"], build["build"])]
@@ -232,7 +264,7 @@ def verified_deployment(release_dir: Path, release: str, manifest_sha256: str,
                 raise RecoveryError("An archived selected payload does not match the installed bytes.")
         for item in record["exchangeTransition"]["selected"]:
             for entry in item["entries"]:
-                key = (apps / entry["name"]).relative_to(home).as_posix()
+                key = (launchers / entry["name"]).relative_to(Path.home()).as_posix()
                 if routes.get(key) != f"{entry['sha256']}:{entry['mode']:o}":
                     raise RecoveryError("An archived stable entry differs from the installed wrapper.")
                 if digest(Path(entry["interpreter"]).resolve(strict=True)) != entry["interpreterSha256"]:
@@ -244,10 +276,10 @@ def verified_deployment(release_dir: Path, release: str, manifest_sha256: str,
             legacy = [row for row in payloads if (row["role"], row["build"]) not in selected]
             if refusal["payloads"] != legacy or refusal["executables"] != executables:
                 raise RecoveryError("The legacy direct-writer refusal evidence does not cover the retained payloads.")
-        yield VerifiedDeployment(actual, manifest_sha256, manifest, tuple(missing))
+        yield VerifiedDeployment(actual, manifest_sha256, manifest, missing)
 
 
-# Qualification labels are literal and are bound to each archived candidate.
+# Historical qualification labels are literal and are bound to each archived candidate.
 TRUNK_JOURNEYS = {"format2-lifecycle", "legacy-drain", "pruning"}
 BACKEND_JOURNEYS = {"note-replay", "interruption-rollback"}
 
@@ -277,7 +309,9 @@ def request(path: Path, command: str) -> dict[str, Any]:
     if command == "freeze":
         keys.add("session")
     if command == "apply":
-        keys |= {"successor", "qualificationSha256"}
+        keys.add("successor")
+        if isinstance(value, dict) and "qualificationSha256" in value:
+            keys.add("qualificationSha256")
     if (not isinstance(value, dict) or set(value) != keys or type(value["format"]) is not int
             or value["format"] != 1 or not isinstance(value["source"], dict)):
         raise RecoveryError("The operation request is invalid.")
@@ -290,7 +324,7 @@ def request(path: Path, command: str) -> dict[str, Any]:
         for key in names:
             item = value[key]
             expected = {"directory", "sha256"} if key == "historical" else {"directory", "sha256", "manifestSha256"}
-            if key == "successor":
+            if key == "successor" and "refusalSha256" in item:
                 expected.add("refusalSha256")
             if key == "prior" and command in ("prepare", "drain", "freeze") and "refusalSha256" in item:
                 expected.add("refusalSha256")
@@ -304,7 +338,7 @@ def request(path: Path, command: str) -> dict[str, Any]:
                 or (command != "freeze" and any(not isinstance(value[k], str) or not Path(value[k]).is_absolute()
                        for k in ("snapshot", "restore")))):
             raise RecoveryError("The operation request has invalid recovery inputs.")
-    if command == "apply" and (not isinstance(value["qualificationSha256"], str)
+    if "qualificationSha256" in value and (not isinstance(value["qualificationSha256"], str)
                                 or SHA.fullmatch(value["qualificationSha256"]) is None):
         raise RecoveryError("The operation request has an invalid qualification pin.")
     from arbol_installation.admission import checked_source
@@ -313,7 +347,7 @@ def request(path: Path, command: str) -> dict[str, Any]:
 
 
 def verify_inputs(spec: dict[str, Any], command: str) -> dict[str, dict[str, Any]]:
-    """Verify archive membership, independent journeys and same-session recovery."""
+    """Verify the release chain, same-session recovery and any historical request pins."""
     from archive_volume import require_archive
     from recovery import verify_recovery
 
@@ -340,8 +374,10 @@ def verify_inputs(spec: dict[str, Any], command: str) -> dict[str, dict[str, Any
     if (transition.get("role") != "successor" or transition.get("admissionRelease") != spec["historical"]["sha256"]
             or transition.get("admissionReleaseDirectory") != spec["historical"]["directory"]):
         raise RecoveryError("The successor and historical admission evidence differ.")
-    qualification = records["successor"]["exchangeTransition"]["qualification"]
-    if qualification["sha256"] != spec["qualificationSha256"]:
+    if "qualificationSha256" not in spec:
+        return records
+    qualification = transition.get("qualification", {})
+    if qualification.get("sha256") != spec["qualificationSha256"]:
         raise RecoveryError("The successor qualification is not independently approved.")
     qualified = read_json(Path(spec["successor"]["directory"]) / qualification["path"], spec["qualificationSha256"])
     builds = {row["component"]: row["build"] for row in records["successor"]["builds"]}
@@ -421,7 +457,7 @@ def operate(spec: dict[str, Any], command: Literal["prepare", "status", "drain",
     records = verify_inputs(spec, command)
     item = spec[role]
     selected_record = records[role]
-    package = (Path.home() / ".local/lib/sylvan-stack/arbol/stable/arbol"
+    package = (stable_payloads() / "arbol"
                / next(row["build"] for row in selected_record["builds"] if row["component"] == "arbol"))
     ctx = context(package, {})
     if asyncio.run(inspect_database(ctx, spec["source"], idle=False)) != spec["schema"]:

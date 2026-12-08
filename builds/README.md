@@ -65,6 +65,10 @@ stay informational. Use the tray for supported instance-specific activation and 
 The existing `build --stable-candidate` and `promote` commands remain available for
 explicit candidate workflows. `arbol-builds catalog` refreshes the projection on demand.
 
+For the Arbol Backend and the Steady and Trivial Trunks, prepare a stable
+candidate and promote it during the [Exchange writer release](../database/README.md#database-recovery-before-reopening).
+The installed launcher and active writer authorization must select the same Build.
+
 Seqoya Lab, Elma Chat and Willo Station are the one component `arbol-app`
 (BLD-0.34). Its Build holds the three bundles. `promote` installs them
 together to `~/.arbol/apps/<Name>.app`, runs the login installer
