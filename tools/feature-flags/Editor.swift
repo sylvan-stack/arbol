@@ -8,6 +8,8 @@ private struct RestrictionGroup: Identifiable {
         case postToolUse = "PostToolUse"
         case userPromptSubmit = "UserPromptSubmit"
         case stop = "Stop"
+        case preCommit = "pre-commit"
+        case prePush = "pre-push"
     }
 
     struct Rule: Identifiable {
@@ -72,6 +74,30 @@ private struct RestrictionGroup: Identifiable {
         .init(id: "agent_policy__forester__require_unfinished_leaf_step", label: "Require an unfinished leaf step",
               detail: "Checks the named plan step in forester intend and forester commit. Off accepts completed steps and steps with children.",
               fallback: { true }),
+        .init(id: "agent_policy__forester__require_managed_commits", label: "Require Forester for managed commits",
+              detail: "Refuses direct git commit in Mycel-enabled code checkouts. Off lets Git commit there directly.",
+              fallback: { true }, hooks: [.preToolUse, .preCommit]),
+        .init(id: "agent_policy__forester__require_managed_pushes", label: "Require Forester for managed pushes",
+              detail: "Refuses direct git push from Mycel-enabled code checkouts. Off lets Git push from there directly.",
+              fallback: { true }, hooks: [.preToolUse, .prePush]),
+        .init(id: "agent_policy__forester__keep_shared_checkouts_on_main", label: "Keep shared checkouts on main",
+              detail: "Refuses creating or renaming branches in Sylvan Stack shared checkouts and corpora.",
+              fallback: { true }, hooks: [.preToolUse]),
+        .init(id: "agent_policy__forester__restrict_worktree_locations", label: "Restrict worktree locations",
+              detail: "Limits new worktrees to .claude/worktrees or a folder outside every checkout and corpus.",
+              fallback: { true }, hooks: [.preToolUse]),
+        .init(id: "agent_policy__forester__disallow_corpus_worktrees", label: "Disallow corpus worktrees",
+              detail: "Refuses git worktree add in a corpus.",
+              fallback: { true }, hooks: [.preToolUse]),
+        .init(id: "agent_policy__forester__protect_shared_branches", label: "Protect shared branches from linked worktrees",
+              detail: "Keeps linked worktrees from committing on, pushing to, or renaming main and the shared checkout branch.",
+              fallback: { true }, hooks: [.preToolUse, .preCommit, .prePush]),
+        .init(id: "agent_policy__forester__require_linked_tree_hooks", label: "Require Git hooks in linked worktrees",
+              detail: "Refuses --no-verify and a different hooks path in linked worktrees.",
+              fallback: { true }, hooks: [.preToolUse, .preCommit, .prePush]),
+        .init(id: "agent_policy__forester__restrict_linked_pushes_to_origin", label: "Restrict linked worktree pushes to origin",
+              detail: "Limits pushes from linked worktrees to origin at its configured address.",
+              fallback: { true }, hooks: [.preToolUse, .prePush]),
         .init(id: "agent_policy__forester__show_build_output_reminder", label: "Show build output reminder",
               detail: "Reminds the agent once per session where to put temporary builds and when they are cleaned up.",
               fallback: { true }, hooks: [.preToolUse]),
