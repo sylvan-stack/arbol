@@ -603,13 +603,13 @@ struct FlagWindow: View {
         }
     }
 
-    /// Turns selection mode on, then selects the keys, or clears them when all are already selected.
-    private func toggleSelection(_ keys: [String]) {
+    /// Turns selection mode on, then selects the flag, or clears it when it is already selected.
+    private func toggleSelection(_ key: String) {
         selecting = true
-        if keys.allSatisfy(selected.contains) {
-            selected.subtract(keys)
+        if selected.contains(key) {
+            selected.remove(key)
         } else {
-            selected.formUnion(keys)
+            selected.insert(key)
         }
     }
 
@@ -643,20 +643,10 @@ struct FlagWindow: View {
     private func groupRows(_ group: RestrictionGroup) -> some View {
         let selection = editor.mode(for: group)
         let dimmed = selection.wrappedValue == .off
-        let ruleKeys = group.rules.map(\.id)
         return VStack(alignment: .leading, spacing: 3) {
             HStack {
-                HStack {
-                    if selecting {
-                        Toggle(sources: ruleKeys.map(self.selection(of:)), isOn: \.self) { Text(group.label) }
-                            .toggleStyle(.checkbox)
-                            .labelsHidden()
-                    }
-                    Text(group.label).fontWeight(.semibold).accessibilityHidden(true)
-                    Spacer()
-                }
-                .contentShape(Rectangle())
-                .gesture(TapGesture().modifiers(.command).onEnded { toggleSelection(ruleKeys) })
+                Text(group.label).fontWeight(.semibold).accessibilityHidden(true)
+                Spacer()
                 Picker(group.label, selection: selection) {
                     ForEach(GroupMode.allCases, id: \.self) { mode in
                         Text(mode.rawValue).tag(mode)
@@ -667,10 +657,6 @@ struct FlagWindow: View {
                 .fixedSize(horizontal: true, vertical: false)
             }
             .frame(minHeight: 34)
-            .accessibilityElement(children: .contain)
-            .accessibilityActions {
-                Button(ruleKeys.allSatisfy(selected.contains) ? "Deselect" : "Select") { toggleSelection(ruleKeys) }
-            }
 
             ForEach(group.rules) { rule in
                 flagRow(rule.label, key: rule.id, isOn: editor.setting(rule), detail: rule.detail, hooks: rule.hooks)
@@ -725,7 +711,7 @@ struct FlagWindow: View {
                 .fixedSize(horizontal: false, vertical: true)
                 .padding(.vertical, detail == nil ? 0 : 5)
             }
-                .toggleStyle(FlagToggleStyle(commandClick: selectable ? { toggleSelection([key]) } : nil))
+                .toggleStyle(FlagToggleStyle(commandClick: selectable ? { toggleSelection(key) } : nil))
                 .frame(minHeight: 34)
                 .contentShape(Rectangle())
                 .onHover { inside in
@@ -740,7 +726,7 @@ struct FlagWindow: View {
                     .compactMap { $0 }.joined(separator: " "))
                 .accessibilityActions {
                     if selectable {
-                        Button(selected.contains(key) ? "Deselect" : "Select") { toggleSelection([key]) }
+                        Button(selected.contains(key) ? "Deselect" : "Select") { toggleSelection(key) }
                     }
                 }
         }
