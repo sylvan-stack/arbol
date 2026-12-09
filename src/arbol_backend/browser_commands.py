@@ -1,20 +1,14 @@
-"""Bounded calls through the installed signed Browser launcher."""
+"""Profile operations of the retired Arbol Browser. Every call reports the Browser as unavailable."""
 
 from __future__ import annotations
 
 import asyncio
-import json
 import re
-from contextlib import suppress
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Any
 from urllib.parse import urlsplit
 
-from arbol_builds.service import installed_browser_selection
-from arbol_installation.paths import browser_launcher
-
-from .bridge import constant, finite, pairs
 from .model import Identity, Refused
 
 PROFILE = re.compile(r"[a-z](?:[a-z0-9-]{0,62}[a-z0-9])?\Z")
@@ -25,12 +19,7 @@ HOST = re.compile(r"ins_[A-Za-z0-9_-]{22}\Z")
 TAB = re.compile(r"tab_[A-Za-z0-9_-]{22}\Z")
 USAGE_CLAIM = re.compile(r"[A-Za-z0-9_-]{43}\Z")
 MANAGEMENT_FIELDS = {"format", "id", "instance", "creationRequest", "createdAt"}
-MAX_OUTPUT = 1024 * 1024
 BROWSER_SECONDS = 65.0
-
-
-class UnsupportedScopedListing(Exception):
-    pass
 
 
 class UnsupportedBoundOpen(Exception):
@@ -68,7 +57,6 @@ def record(value: Any, *, listing: bool = False) -> BrowserProfile:
 class BrowserCommands:
     def __init__(self, identity: Identity) -> None:
         self.identity = identity
-        self.launcher = browser_launcher(identity.home)
 
     async def list(self, profile: str | None = None) -> dict[str, BrowserProfile]:
         if profile is not None and PROFILE.fullmatch(profile) is None:
@@ -136,82 +124,5 @@ class BrowserCommands:
 
     async def execute(self, *arguments: str, input_data: bytes | None = None,
                       approval: asyncio.Event | None = None) -> dict[str, Any]:
-        if self.identity.fixture:
-            raise unavailable()
-        try:
-            async with asyncio.timeout(BROWSER_SECONDS):
-                selected = await asyncio.to_thread(installed_browser_selection, self.identity.home)
-                if selected is None:
-                    raise unavailable()
-                try:
-                    if approval is None:
-                        data = await self.run(str(selected["build"]), arguments, input_data=input_data)
-                    else:
-                        data = await self.run(str(selected["build"]), arguments, approval=approval)
-                except UnsupportedScopedListing:
-                    # Older signed Builds reject the scoped syntax. Keep this
-                    # fallback on the same selected Build and within the same budget.
-                    data = await self.run(str(selected["build"]), ("profiles", "list"))
-                if await asyncio.to_thread(installed_browser_selection, self.identity.home) != selected:
-                    raise unavailable()
-                value = json.loads(data.decode("utf-8"), object_pairs_hook=pairs, parse_constant=constant, parse_float=finite)
-                if not isinstance(value, dict):
-                    raise unavailable()
-                return value
-        except (OSError, ValueError, RuntimeError, TimeoutError) as error:
-            raise unavailable() from error
-
-    @staticmethod
-    async def send_approval(writer: asyncio.StreamWriter, approval: asyncio.Event) -> None:
-        try:
-            await approval.wait()
-            writer.write(b"1")
-            await writer.drain()
-        except (BrokenPipeError, ConnectionResetError):
-            pass  # The signed command's own response determines the outcome.
-        finally:
-            writer.close()
-
-    async def run(self, build: str, arguments: tuple[str, ...], *, input_data: bytes | None = None,
-                  approval: asyncio.Event | None = None) -> bytes:
-        child = await asyncio.create_subprocess_exec(
-            str(self.launcher), "-v", build, *arguments, cwd=self.identity.folder,
-            env={"HOME": str(self.identity.home), "PATH": "/usr/bin:/bin"},
-            stdin=asyncio.subprocess.PIPE if input_data is not None or approval is not None else asyncio.subprocess.DEVNULL,
-            stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL,
-            start_new_session=True, limit=MAX_OUTPUT,
-        )
-        assert child.stdout is not None
-        feeder = None
-        if approval is not None:
-            assert child.stdin is not None
-            feeder = asyncio.create_task(self.send_approval(child.stdin, approval))
-        try:
-            if child.stdin is not None and input_data is not None:
-                try:
-                    child.stdin.write(input_data)
-                    await child.stdin.drain()
-                finally:
-                    child.stdin.close()
-            try:
-                await child.stdout.readexactly(MAX_OUTPUT + 1)
-            except asyncio.IncompleteReadError as end:
-                status = await child.wait()
-                if status == 0:
-                    return end.partial
-                scoped_list = len(arguments) == 3 and arguments[:2] == ("profiles", "list")
-                bound_open = arguments[:1] == ("open",) and "--creation-request" in arguments
-                if status == 2 and (scoped_list or bound_open):
-                    failure = json.loads(end.partial.decode("utf-8"), object_pairs_hook=pairs, parse_constant=constant)
-                    if isinstance(failure, dict) and isinstance(failure.get("error"), dict) and failure["error"].get("code") == "invalid_input":
-                        if bound_open:
-                            raise UnsupportedBoundOpen() from None
-                        raise UnsupportedScopedListing() from None
-            raise unavailable()
-        finally:
-            if child.returncode is None:
-                with suppress(ProcessLookupError):
-                    child.terminate()
-            if feeder is not None:
-                feeder.cancel()
-                await asyncio.gather(feeder, return_exceptions=True)
+        """Arbol Browser is retired, so no profile operation can be verified."""
+        raise unavailable()

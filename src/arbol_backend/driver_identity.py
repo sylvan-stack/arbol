@@ -1,24 +1,16 @@
-"""Use the normal installed Driver admission path for local lifetime proof."""
+"""Read a Subscription lifetime proof from the installed Driver command."""
 
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 from collections import defaultdict
 from contextlib import suppress
 from dataclasses import dataclass
 
-from arbol_builds.driver_admission import (
-    Authority,
-    canonical,
-    fresh_install,
-    normal_control,
-    private_directory,
-    sha256,
-)
-from arbol_builds.driver_payload import registered, verify_acceptance, verify_gate
-from arbol_builds.service import driver_route_bytes
-from arbol_installation.paths import build_registry, installation_root, launcher_directory
+from arbol_builds.service import route_bytes
+from arbol_installation.paths import launcher_directory
 
 from .bridge import constant, finite, pairs
 from .model import Identity, Refused
@@ -36,68 +28,23 @@ def unavailable() -> Refused:
 @dataclass(frozen=True)
 class DriverSelection:
     command: tuple[str, ...]
-    gate: str
-    provider: str
-    payload: str
-    acceptance: str
-    epoch: str
-    state: tuple[int, int]
-
-
-@dataclass(frozen=True)
-class StandaloneDriverSelection:
-    command: tuple[str, ...]
     route_sha256: str
 
 
 @dataclass(frozen=True)
 class CapturedProof:
     proof: SubscriptionProof
-    selection: DriverSelection | StandaloneDriverSelection
+    selection: DriverSelection
 
 
-def selection(identity: Identity, driver: str) -> DriverSelection | StandaloneDriverSelection:
+def selection(identity: Identity, driver: str) -> DriverSelection:
     if driver not in PROOF_DRIVERS:
         raise unavailable()
-    component = f"arbol-{driver}-driver"
-    standalone = standalone_driver_route(identity, driver)
-    if standalone is not None:
-        launcher = driver_route_bytes(standalone)
-        if launcher is None:
-            raise unavailable()
-        return StandaloneDriverSelection((str(standalone),), sha256(launcher[0]))
-    registry = build_registry(identity.home).resolve(strict=True)
-    authority = Authority(registry, component)
-    gate = verify_gate(registry)
-    installed = fresh_install(registry)
-    if (installed is None or installed["phase"] != "complete" or installed["gateSha256"] != gate.digest
-            or installed["registrySha256"] != sha256(canonical(authority.identity))):
+    route = standalone_driver_route(identity, driver) or launcher_directory(identity.home) / f"arbol-{driver}-driver"
+    launcher = route_bytes(route)
+    if launcher is None:
         raise unavailable()
-    route = launcher_directory(identity.home) / component
-    state = installation_root(identity.home) / "driver-state" / installed["session"] / driver
-    row = next((item for item in installed["components"] if item["component"] == component), None)
-    gate_row = next((item for item in gate.document["components"] if item["component"] == component), None)
-    if row is None or gate_row is None:
-        raise unavailable()
-    path_identity = private_directory(state).lstat()
-    measured_state = {"device": path_identity.st_dev, "inode": path_identity.st_ino}
-    launcher = driver_route_bytes(route)
-    if (row["launcher"] != str(route) or gate_row["launcher"] != str(route)
-            or row["stateDirectory"] != str(state) or row["stateDirectoryIdentity"] != measured_state
-            or launcher is None or sha256(launcher[0]) != row["launcherSha256"]
-            or row["launcherSha256"] != gate_row["launcherSha256"]):
-        raise unavailable()
-    payload = registered(registry, component, row["build"])
-    digest = authority.read("qualification")["acceptanceSha256"]
-    accepted = verify_acceptance(authority, payload, digest=digest)
-    if accepted["status"] != "qualified" or payload.digest != row["payloadSha256"]:
-        raise unavailable()
-    with authority.mutex(seconds=1):
-        control = normal_control(authority)
-    command = (*gate.provider.prefix, "--driver-launch-fresh", str(registry), component, str(route), str(state),
-               "-v", payload.build)
-    return DriverSelection(command, gate.digest, gate.provider.digest, payload.digest, digest, control["epoch"],
-                           (path_identity.st_dev, path_identity.st_ino))
+    return DriverSelection((str(route),), hashlib.sha256(launcher[0]).hexdigest())
 
 
 def decode_proof(data: bytes, driver: str, native_id: str) -> SubscriptionProof:

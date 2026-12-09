@@ -51,17 +51,11 @@ is under `~/Builds` or has a familiar name.
 
 Builder calls `arbol-builds release <component>` to fetch the configured release branch,
 package an exact merged commit and install its numbered output. `--commit` pins a
-particular merged revision. Browser retains its signed image and source review checks.
+particular merged revision.
 Read the structured receipt (`transactionId`, `installedAt`, `selectionState`); installation
-alone does not prove that a running instance switched. Driver registration can precede
-safe cohort selection. Maintenance retries pending guarded selections without forcing
-running work to quit. The catalog reports observed restart needs separately from install
-history. A verified active Driver invocation with a still-valid registered successor offers
-**Switch after current work**. This request watches for completion for up to 30 seconds
-and asks the normal guarded selector to admit new invocations on the new Build. If work
-continues, the existing maintenance retry remains queued. It never interrupts or restarts
-a Driver. A Browser image-use guard alone cannot authorize a profile restart; such rows
-stay informational. Use the tray for supported instance-specific activation and its impact notice.
+alone does not prove that a running instance switched. The catalog reports observed restart
+needs separately from install history. Use the tray for supported instance-specific
+activation and its impact notice.
 The existing `build --stable-candidate` and `promote` commands remain available for
 explicit candidate workflows. `arbol-builds catalog` refreshes the projection on demand.
 
@@ -89,7 +83,7 @@ from the shared checkout of `arbol-app`.
 
 The installed apps are in the hidden `~/.arbol`, where Finder, Spotlight and the
 Dock do not show them. `python3 scripts/install_proxy_apps.py` writes a proxy app
-into `~/Applications` for each bundle in `~/.arbol/apps/`, for the Arbol Browser
+into `~/Applications` for each bundle in `~/.arbol/apps/`
 and for the Arbol Design System preview (ARC-5.18). A proxy app starts the app
 from its installed place, so it always starts the stable Build installed last.
 Run the script again after a new app or a changed icon.
@@ -102,15 +96,12 @@ or `--name=value`.
 
 A Build of `arbol` or `arbol-root` is made for one Root: `build --root <identifier>` names it, and the tool writes it as `root` into the record when the build starts, so the build commands and the checks find it there. The build is refused without `--root` for those two and with it for every other component, before a number is reserved. A Root identifier is one lower-case word of letters and digits; the tool does not check that the Root exists. A Trunk's code name is one lower-case word of 1 to 32 letters and digits that starts with a letter and is not `run`, `settle` or `list`. Each Trunk counts its Builds by itself in `builds/arbol-trunk/<code name>/`, and every command takes its name, as in `show arbol-trunk/trivial@4`. A Trunk gets no launcher of its own: the build of any Trunk writes the launcher `arbol-trunk`, which every Trunk shares (RCT-0, below). `list` and `show` choose Root-component defaults as described below; Trunk compatibility selection remains in `arbol-trunk`.
 
-### Codex Driver format 2
+### Driver commands
 
-Codex Driver uses format 2 for stable delivery. The ordinary stable Build
-command refuses format-1 source. Format-2 preparation can use `--package-only`
-to produce immutable payload inputs for the registered driver-state rollout.
-The shared launcher verifies its provider, the four producer payloads and
-their qualified acceptance records before deployment. Existing Codex
-subscription state is upgraded by the provider under drained, exclusive
-admission. A packaged candidate alone carries no installed admission.
+A Driver is an ordinary command. `promote` writes `~/.arbol/bin/arbol-<name>-driver`,
+which starts the installed stable Build directly. Each Driver keeps its state in
+`~/.arbol/drivers/<name>`. Codex Driver uses data format 2 for stable delivery, and
+the stable Build command refuses format-1 source.
 
 ## Roll back a failed stable deployment
 
@@ -133,18 +124,13 @@ or promoting a prepared candidate of that component. Use a corrective
 commit to resume stable delivery.
 
 Rollback requires a retained stable artifact and compatibility with the
-installed data. Native promotions retain the outgoing signed bundle, and
-Browser promotions retain its outgoing signed launcher and previous image.
-Close guarded Browser sessions before restoring an older release. A
-registered Driver whose state has been migrated needs its guarded
-deployment procedure to restore the matching state.
+installed data. Native promotions retain the outgoing signed bundle.
 
 Each repository describes its own build:
 
 Use `build --package-only` to prepare a temporary candidate with its packaging
-checks. The Build record marks it as package-only. Use the standard signed
-release command for Arbol Browser and the component's promotion procedure
-to install a stable Build.
+checks. The Build record marks it as package-only. Use `build --stable-candidate`
+and `promote` to install a stable Build.
 
 ```json
 {
