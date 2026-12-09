@@ -218,6 +218,15 @@ private struct RestrictionGroup: Identifiable {
               fallback: { true }),
         .init(id: systemInstructionsKey + "__require_pin_evidence", label: "Require evidence for provenance pin changes",
               detail: "Requires conformance evidence before changing provenance pins or confirming claims.",
+              fallback: { true }),
+        .init(id: systemInstructionsKey + "__split_long_jobs", label: "Split long jobs where supported",
+              detail: "Asks agents to split work that may run past five minutes into the smallest practical steps.",
+              fallback: { true }),
+        .init(id: systemInstructionsKey + "__record_long_job_owner", label: "Record long jobs with their owner",
+              detail: "Asks agents to record long jobs with their Beat ID or the Outside Sagas prefix, including indivisible jobs.",
+              fallback: { true }),
+        .init(id: systemInstructionsKey + "__limit_jobs_to_one_repo", label: "Limit Mycel jobs to one repository",
+              detail: "Scopes each Mycel ingest or embedding invocation to one repository, regardless of duration.",
               fallback: { true })
     ])
 
