@@ -191,6 +191,15 @@ private struct RestrictionGroup: Identifiable {
               fallback: { true }),
         .init(id: systemInstructionsKey + "__require_rerun_approval", label: "Require fresh approval for applicable reruns",
               detail: "At Steady Intake, requires fresh approval for reruns when the component requires per-run consent.",
+              fallback: { true }),
+        .init(id: systemInstructionsKey + "__require_applicable_runbooks", label: "Require applicable skills and runbooks",
+              detail: "Requires consulting the applicable skill or runbook at Steady Intake and in Forester guidance.",
+              fallback: { true }),
+        .init(id: systemInstructionsKey + "__require_prescribed_tool", label: "Require the prescribed tool",
+              detail: "Applies the local tool-choice rule, including the Cloudflare CLI and Wrangler exception.",
+              fallback: { true }),
+        .init(id: systemInstructionsKey + "__require_workflow_opt_in", label: "Require explicit workflow activation",
+              detail: "Requires an explicit request for opt-in workflows such as Nex Colab and session-wide learn mode.",
               fallback: { true })
     ])
 
