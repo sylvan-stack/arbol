@@ -51,9 +51,9 @@ from .service import (
     _keep_driver_gate,
     atomic_write,
     browser_production_high_water,
-    check_stable_source,
     command,
     driver_route_bytes,
+    failed_source_warning,
     installed_browser_selection,
     now,
     publish_driver_route,
@@ -132,7 +132,15 @@ def allocate_candidate(paths: Locations, component: str) -> tuple[str, str]:
     return str(folder), build
 
 
-def check_candidate(folder: Path) -> tuple[Record, Record, Path]:
+def check_candidate(folder: Path, *, warnings: list[str] | None = None) -> tuple[Record, Record, Path]:
+    """Check a numbered stable candidate. A finding about its source is refused, or reported in `warnings` when
+    the caller passes a list."""
+
+    def source_finding(finding: str, remedy: str) -> None:
+        if warnings is None:
+            raise ValueError(f"{finding} {remedy}")
+        warnings.append(finding)
+
     if not folder.is_dir():
         raise ValueError("The candidate expired. Rebuild the component to prepare a new candidate.")
     if folder.resolve(strict=True) != folder:
@@ -154,12 +162,12 @@ def check_candidate(folder: Path) -> tuple[Record, Record, Path]:
         raise ValueError("The candidate's executable is missing.")
     source = record["source"]
     if source["uncommittedChanges"]:
-        raise ValueError("This Build includes uncommitted changes. Commit them and rebuild before promotion.")
+        source_finding("This Build includes uncommitted changes.", "Commit them and rebuild before promotion.")
     repo = Path(source["repository"])
     recipe, version, current = description(str(repo), component)
     if (current["commit"] != source["commit"] or current["uncommittedChanges"]
             or version != record["packageVersion"] or recipe["entry"] != record["entry"]):
-        raise ValueError("The source checkout changed after packaging. Rebuild the component from clean source.")
+        source_finding("The source checkout changed after packaging.", "Rebuild the component from clean source.")
     return record, recipe, repo
 
 
@@ -364,8 +372,8 @@ def install_tools(home: Path, folder: Path, target: Path, record: Record) -> Non
             if (old is None or old.parent != payload.parent
                     or re.fullmatch(r"[1-9a-f][0-9a-f]{0,15}", old.name) is None):
                 raise ValueError(f"Unrecognized stable launcher: {route}")
-            if int(old.name, 16) >= int(build, 16):
-                raise ValueError("A newer or equal Build is already installed. Rebuild to get a newer number.")
+            if old.name == build:
+                raise ValueError("This Build number is already installed. Rebuild to get another number.")
             previous[route] = (original, mode)
         else:
             previous[route] = None
@@ -504,8 +512,8 @@ def install_app(home: Path, folder: Path, target: Path, record: Record, *, resto
     places = native_bundles(home, component)
     title = bundles[0].name
     previous = native_number(home, component)
-    if not restore and previous >= int(build, 16):
-        raise ValueError(f"{title} already has an equal or newer Build installed.")
+    if not restore and previous == int(build, 16):
+        raise ValueError(f"{title} already has this Build number installed.")
     with ExitStack() as stack:
         staged: list[tuple[Path, Path, Path]] = []
         for index, (expected, installed) in enumerate(zip(bundles, places, strict=True)):
@@ -620,14 +628,17 @@ def stable_lock(home: Path, component: str) -> Iterator[Path]:
 def _promote(home: Path, folder: Path, *, show_builder: bool, unit_tests: bool) -> Record:
     from .stable_catalog import installed_number, refresh
 
-    record, recipe, repo = check_candidate(folder)
+    warnings: list[str] = []
+    record, recipe, repo = check_candidate(folder, warnings=warnings)
     component, build = record["component"], record["build"]
     check_stable_install_paths(home, component)
     closed: set[str] | None = None
     try:
         with stable_lock(home, component) as registry:
             check_stable_driver_format(component, record.get("dataFormat"))
-            check_stable_source(home, component, record["source"]["commit"])
+            failed_source = failed_source_warning(home, component, record["source"]["commit"])
+            if failed_source is not None:
+                warnings.append(failed_source)
             target = registry / build
             if target.exists():
                 installed = load_json(str(target / "build.json"))
@@ -641,7 +652,7 @@ def _promote(home: Path, folder: Path, *, show_builder: bool, unit_tests: bool) 
             else:
                 if unit_tests:
                     record["promotionUnitResults"] = run_units(folder, record, recipe, repo)
-                    check_candidate(folder)
+                    check_candidate(folder, warnings=[])  # The source findings are already reported.
                 check_installed_compatibility(home, record)
                 record["promotedAt"] = now()
                 print(f"Installing stable Build {build}…", flush=True)
@@ -662,4 +673,4 @@ def _promote(home: Path, folder: Path, *, show_builder: bool, unit_tests: bool) 
         if closed is not None:
             reopen_native(home, component, closed, resident=True, show_builder=show_builder)
     print(f"Stable Build {build} installed.", flush=True)
-    return {"component": component, "build": build, "status": "installed"}
+    return {"component": component, "build": build, "status": "installed", "warnings": warnings}

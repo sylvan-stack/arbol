@@ -37,8 +37,7 @@ class Notes:
         if lease is None:
             raise Refused("maintenance", "The recovery note requires the current writer permit.")
         try:
-            version = await protected_thread(partial(writer_version, lease, "arbol", self.files.identity.build,
-                                                     self.files.identity.package))
+            version = await protected_thread(partial(writer_version, lease, "arbol"))
         except AdmissionRefusal as error:
             raise Refused(error.code, str(error)) from None
         note = await protected_thread(partial(self.files.put, {"version": version,

@@ -242,8 +242,6 @@ def _settle_abandoned(home: Path, db: sqlite3.Connection) -> None:
         else:
             continue  # Includes reused PIDs: uncertainty means retain.
         try:
-            if run.parents != workspaces._parents(home, run.path):
-                continue
             if run.identity is None:
                 try:
                     run.path.lstat()
@@ -331,7 +329,7 @@ def _scan(home: Path, excluded: set[Path]) -> tuple[list[Item], float, str | Non
         if run.path in excluded:
             continue
         item = _inspect(home, run, now, inv, error or '')
-        if not item.verified and run.parents and run.parents == _safe_parents(home, run.path):
+        if not item.verified and run.parents and _safe_parents(home, run.path) is not None:
             try:
                 run.path.lstat()
             except FileNotFoundError:

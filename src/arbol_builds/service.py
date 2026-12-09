@@ -668,14 +668,19 @@ def command(text: str, repo: str, folder: str, number: str, log: int, stop: Stop
     return code == 0 and not stop.requested
 
 
-def check_stable_source(home: Path, component: str, commit: str) -> None:
+def failed_source_warning(home: Path, component: str, commit: str) -> str | None:
+    """Name the stable deployment that failed from this source commit and was rolled back."""
     failures = deployment_failures(str(build_registry(home)), component)
     for build, failure in failures.items():
         if failure["sourceCommit"] == commit:
-            raise ValueError(
-                f"{component} source {commit} failed stable deployment as Build {build}. "
-                f"{failure['reason']} Use a newer corrective commit."
-            )
+            return f"{component} source {commit} failed stable deployment as Build {build}. {failure['reason']}"
+    return None
+
+
+def check_stable_source(home: Path, component: str, commit: str) -> None:
+    warning = failed_source_warning(home, component, commit)
+    if warning is not None:
+        raise ValueError(f"{warning} Use a newer corrective commit.")
 
 
 def build_component(component: str, paths: Locations, stop: Stop, *, browser_release_review: str | None = None,
@@ -687,7 +692,9 @@ def build_component(component: str, paths: Locations, stop: Stop, *, browser_rel
     config, version, source = description(repo, component)
     if stable_candidate or browser_release_review is not None:
         check_stable_driver_format(component, config.get("dataFormat"))
-        check_stable_source(Path.home(), component, source["commit"])
+        failed_source = failed_source_warning(Path.home(), component, source["commit"])
+        if failed_source is not None:
+            print(f"Warning: {failed_source}", file=sys.stderr, flush=True)
     if component == "arbol" and not schema_compatibility(config.get("schemaCompatibility")):
         raise ValueError("Arbol must declare schemaCompatibility in arbol-build.json.")
     if browser_release_review is not None:

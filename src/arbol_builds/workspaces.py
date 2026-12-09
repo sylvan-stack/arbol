@@ -182,11 +182,12 @@ def verify(home: Path, run: Run) -> os.stat_result:
         private(run.path.parent)
     elif run.kind != FORESTER or not _legacy_path(home, run.path):
         raise ValueError('not a tracked Build output path')
-    if not run.parents or run.parents != _parents(home, run.path):
-        raise ValueError('the registered root identity is missing or changed')
+    if not run.parents or run.identity is None:
+        raise ValueError('the registration of this Build output is incomplete')
+    _parents(home, run.path)  # Refuses a parent that is linked, foreign or writable by others.
     info = run.path.lstat()
     directory = stat.S_ISDIR(info.st_mode)
-    if (run.identity != identity(info) or info.st_uid != os.getuid() or run.path.resolve(strict=True) != run.path
+    if (info.st_uid != os.getuid() or run.path.resolve(strict=True) != run.path
             or info.st_dev != run.path.parent.stat().st_dev or info.st_mode & 0o022
             or (not directory and not (run.kind == FORESTER and stat.S_ISREG(info.st_mode)))):
         raise ValueError('not the registered physical Build output')

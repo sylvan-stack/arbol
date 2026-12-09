@@ -240,8 +240,7 @@ def launch_installed_trunk(args: list[str]) -> int:
                           [record["build"]] if compatible else [])
         if call.command[0] in ("run", VERIFY_START):
             with Admission(admission_runtime()).lease("normal", generation=os.environ.get(GENERATION_ENV)) as lease:
-                writer_version(lease, record["component"], record["build"],
-                               build_payload_directory(build_registry(), record["component"], record["build"]))
+                writer_version(lease, record["component"])
                 if call.command[0] == VERIFY_START:
                     write_all(1, json_line({"build": record["build"], "generation": lease.state.generation}))
                     return 0
@@ -282,8 +281,7 @@ def launch_trunk(registry: str, args: list[str]) -> int:
         selected = pick_build(registry, component, call.build, schema.pair)
         if call.command[0] in ("run", VERIFY_START):
             with Admission(admission_runtime(registry)).lease("normal", generation=os.environ.get(GENERATION_ENV)) as lease:
-                writer_version(lease, component, selected["build"],
-                               build_payload_directory(registry, component, selected["build"]))
+                writer_version(lease, component)
                 if call.command[0] == VERIFY_START:
                     write_all(1, json_line({"build": selected["build"], "generation": lease.state.generation}))
                     return 0

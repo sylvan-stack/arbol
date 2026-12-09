@@ -9,7 +9,6 @@ import os
 import re
 import stat
 import subprocess
-import time
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
@@ -23,7 +22,6 @@ DIRECTORY = "arbol-candidates"
 RUN_NAME = re.compile(r"candidate-[a-z0-9_]{8}")
 LEGACY_NAME = re.compile(r"forester-[a-z0-9_]{8}")
 LEASE = "use.lock"
-RETENTION_SECONDS = 60 * 60
 
 
 def private_directory(path: Path) -> None:
@@ -111,13 +109,7 @@ def candidate_lease(run: Path, component: str, home: Path, *, building: bool = F
         record = workspaces.registered(home, run)
         if building and record is not None and record.finished is not None:
             raise ValueError("A completed workspace cannot be reused for a new build.")
-        if owned and not building and time.time() - os.fstat(lease).st_mtime >= RETENTION_SECONDS:
-            raise ValueError("The candidate expired. Rebuild the component to prepare a new candidate.")
-        try:
-            yield lease
-        finally:
-            if owned and building:
-                os.utime(lease)
+        yield lease
 
 
 def promotion_run(folder: Path, home: Path) -> Path:
