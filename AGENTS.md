@@ -5,11 +5,9 @@
 The shared design reference is the private repository
 https://github.com/sylvan-stack/arbol-design-system.
 
-When **Synchronize Arbol UI changes** is On in Arbol Flags, every
-user-requested UI/UX design change also updates that repository as part of the
-same task, so the shared reference stays current. Read the effective
-instruction with `forester instructions repository-and-external-work`. A design
-change includes styling, tokens, components, layouts,
+Every user-requested UI/UX design change must also update that repository as
+part of the same task. Do not change only this application's design and leave
+the shared reference stale. This includes styling, tokens, components, layouts,
 navigation, responsive behavior, forms, dialogs, states and accessibility.
 Backend-only changes with no observable UI/UX effect are exempt.
 
@@ -33,7 +31,6 @@ any resulting divergence.
 
 Run the checks needed to verify the requested implementation or release in the same task.
 Choose focused cases from [TESTS.md](TESTS.md) and [MID_TIER.md](MID_TIER.md).
-For test authoring, read the current Arbol guidance with `forester instructions test-authoring`.
 An Exchange writer release uses the installed payloads, writer interlock and recovery
 procedure. The agent can perform the release and verify the resulting Exchanges directly.
 

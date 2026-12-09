@@ -21,8 +21,6 @@ private struct RestrictionGroup: Identifiable {
         let fallback: () -> Bool
         var previousGroupKeys: [String] = []
         var hooks: [Hook] = []
-        /// The row offers Check beside Off and On: no instruction, and Forester checks the action.
-        var offersCheck = false
     }
 
     let id: String
@@ -124,13 +122,13 @@ private struct RestrictionGroup: Identifiable {
               detail: "Requires an Origin that resolves to a requirement named by the plan step. Off accepts a Step Intention without one.",
               fallback: { true }),
         .init(id: "agent_policy__forester__require_active_saga_arc", label: "Require an active Saga and Arc",
-              detail: "Checks Saga and Arc start conditions in forester beat take and forester beat next.", fallback: { true }, hooks: [.userPromptSubmit]),
+              detail: "Checks Saga and Arc start conditions in forester beat take and forester beat next.", fallback: { true }),
         .init(id: "agent_policy__forester__enforce_beat_prerequisites", label: "Respect Beat order and prerequisites",
-              detail: "Requires finished prerequisites when forester beat take or forester beat next selects a Beat.", fallback: { true }, hooks: [.userPromptSubmit]),
+              detail: "Requires finished prerequisites when forester beat take or forester beat next selects a Beat.", fallback: { true }),
         .init(id: "agent_policy__forester__prevent_duplicate_beat_work", label: "Prevent duplicate work on a Beat",
-              detail: "Checks shared ownership in forester beat take and forester beat next. The owning chat can resume.", fallback: { true }, hooks: [.userPromptSubmit]),
+              detail: "Checks shared ownership in forester beat take and forester beat next. The owning chat can resume.", fallback: { true }),
         .init(id: "agent_policy__forester__reserve_saga_closure", label: "Reserve Saga closure for the owner",
-              detail: "Makes forester refresh-status stop at Ready to Close once the Saga’s Arcs are Done.", fallback: { true }, hooks: [.userPromptSubmit]),
+              detail: "Makes forester refresh-status stop at Ready to Close once the Saga’s Arcs are Done.", fallback: { true }),
         .init(id: "agent_policy__forester__continue_unfinished_work", label: "Continue unfinished work in opted-in chats",
               detail: "Requests continuation after a qualifying unfinished reply in an opted-in chat. Applies at native Stop and after Pi settles.", fallback: { true }, hooks: [.stop]),
         .init(id: "agent_policy__forester__clarify_unresolved_blocker", label: "Clarify an unresolved blocker",
@@ -146,131 +144,85 @@ private struct RestrictionGroup: Identifiable {
               fallback: { true })
     ])
 
-    private static let systemInstructionsKey = "agent_policy__system_instructions"
-    static let systemInstructions = Self(id: systemInstructionsKey, label: "System Instructions", rules: [
-        .init(id: systemInstructionsKey + "__require_validation_summary", label: "Require a validation summary",
-              detail: "Asks Steady agents to report checks and results after changing code.",
-              fallback: { false }),
-        .init(id: systemInstructionsKey + "__state_assumptions", label: "Require consequential assumptions to be stated",
-              detail: "Asks Steady agents to state consequential assumptions in their final response.",
-              fallback: { false }),
-        .init(id: systemInstructionsKey + "__require_dependency_approval", label: "Require approval for new dependencies",
-              detail: "Requires owner approval before Steady agents add a runtime dependency.",
-              fallback: { false }),
-        .init(id: systemInstructionsKey + "__limit_edit_scope", label: "Limit edits to the requested scope",
-              detail: "Keeps unrelated cleanup, refactoring, and formatting out of the change.", fallback: { false }),
-        .init(id: systemInstructionsKey + "__require_fix_evidence", label: "Require evidence before declaring a fix",
-              detail: "Asks for evidence from the affected entry point before calling a bug fixed.", fallback: { false }),
-        .init(id: systemInstructionsKey + "__cite_sources_for_findings", label: "Cite sources for findings",
-              detail: "Asks for file and line references or document sections in research and reviews.", fallback: { false }),
-        .init(id: systemInstructionsKey + "__require_migration_rollback", label: "Require a rollback plan for migrations",
-              detail: "Asks Steady agents to explain recovery before applying a schema or data migration.",
-              fallback: { false }),
-        .init(id: systemInstructionsKey + "__require_specified_behavior", label: "Require specified behavior",
-              detail: "Pauses planning when the requested behavior has no specification. Applies at Steady Intake, in Forester Cue Cards, and in forester instructions.",
-              fallback: { true }),
-        .init(id: systemInstructionsKey + "__check_owner_goal_conflicts", label: "Pause on an Owner Goal conflict",
-              detail: "Asks the owner to resolve a conflict with an active Owner Goal. Applies at Steady Intake, in Forester Cue Cards, and in forester instructions.",
-              fallback: { true }),
-        .init(id: systemInstructionsKey + "__limit_delivery_scope", label: "Limit delivery to agreed work",
-              detail: "Keeps delivery Beats within the agreed implementation and Build. Applies at Steady Intake, in Forester Cue Cards, and in forester instructions.",
-              fallback: { true }),
-        .init(id: systemInstructionsKey + "__separate_extra_work", label: "Keep extra work out of delivery dependencies",
-              detail: "Keeps extra testing, review, and qualification outside the delivery order. Applies at Steady Intake, in Forester Cue Cards, and in forester instructions.",
-              fallback: { true }),
-        .init(id: systemInstructionsKey + "__require_delegation_request", label: "Require authorization to delegate",
-              detail: "Adds the delegation authorization instruction at Steady Intake and in Forester-managed native prompts.", fallback: { true }),
-        .init(id: systemInstructionsKey + "__require_reported_test_bug", label: "Require an owner-reported bug for retained tests",
-              detail: "Requires a specific bug the owner found and reported before keeping a regression test.", fallback: { true }),
-        .init(id: systemInstructionsKey + "__limit_unit_diagnostics", label: "Limit diagnostics to focused temporary unit tests",
-              detail: "Keeps unit diagnostics focused on the implementation issue and discards temporary source.", fallback: { true }),
-        .init(id: systemInstructionsKey + "__exclude_integration_and_mocks", label: "Exclude integration tests and mocks",
-              detail: "Keeps integration tests and mocks outside implementation Beats.", fallback: { true }),
-        .init(id: systemInstructionsKey + "__require_verification_scope", label: "Require scope for behavioral verification",
-              detail: "At Steady Intake, asks for explicit scope before behavioral verification outside the promotion unit selection.",
-              fallback: { true }),
-        .init(id: systemInstructionsKey + "__require_mid_tier_scope", label: "Require scope for mid-tier tests",
-              detail: "At Steady Intake, requires an explicit mid-tier request even when other verification is in scope.",
-              fallback: { true }),
-        .init(id: systemInstructionsKey + "__require_rerun_approval", label: "Require fresh approval for applicable reruns",
-              detail: "At Steady Intake, requires fresh approval for reruns when the component requires per-run consent.",
-              fallback: { true }),
-        .init(id: systemInstructionsKey + "__require_applicable_runbooks", label: "Require applicable skills and runbooks",
-              detail: "Requires consulting the applicable skill or runbook at Steady Intake and in Forester guidance.",
-              fallback: { true }),
-        .init(id: systemInstructionsKey + "__require_prescribed_tool", label: "Require the prescribed tool",
-              detail: "Applies the local tool-choice rule, including the Cloudflare CLI and Wrangler exception.",
-              fallback: { true }),
-        .init(id: systemInstructionsKey + "__require_workflow_opt_in", label: "Require explicit workflow activation",
-              detail: "Requires an explicit request for opt-in workflows such as Nex Colab and session-wide learn mode.",
-              fallback: { true }),
-        .init(id: systemInstructionsKey + "__require_corpus_placement", label: "Require corpus placement and authoring rules",
-              detail: "Places authored documents in the resolved corpus and follows its authoring conventions.",
-              fallback: { true }),
-        .init(id: systemInstructionsKey + "__exclude_runtime_output", label: "Keep runtime output outside the corpus",
-              detail: "Keeps temporary output, packages, caches, and raw runtime evidence outside authored corpus files.",
-              fallback: { true }),
-        .init(id: systemInstructionsKey + "__require_valid_source_refs", label: "Require valid Source Refs",
-              detail: "Requires supported Source Refs that resolve to the sources of authored claims.",
-              fallback: { true }),
-        .init(id: systemInstructionsKey + "__require_ingest_approval", label: "Require ingest authorization",
-              detail: "Requires the owner’s approval for the repository and scope of a Mycel ingest.",
-              fallback: { true }),
-        .init(id: systemInstructionsKey + "__require_embedding_approval", label: "Require embedding authorization",
-              detail: "Requires the owner’s approval for the Mycel embedding pass separately from ingest.",
-              fallback: { true }),
-        .init(id: systemInstructionsKey + "__require_pin_evidence", label: "Require evidence for provenance pin changes",
-              detail: "Requires conformance evidence before changing provenance pins or confirming claims.",
-              fallback: { true }),
-        .init(id: systemInstructionsKey + "__split_long_jobs", label: "Split long jobs where supported",
-              detail: "Asks agents to split work that may run past five minutes into the smallest practical steps.",
-              fallback: { true }),
-        .init(id: systemInstructionsKey + "__record_long_job_owner", label: "Record long jobs with their owner",
-              detail: "Asks agents to record long jobs with their Beat ID or the Outside Sagas prefix, including indivisible jobs.",
-              fallback: { true }),
-        .init(id: systemInstructionsKey + "__limit_jobs_to_one_repo", label: "Limit Mycel jobs to one repository",
-              detail: "Scopes each Mycel ingest or embedding invocation to one repository, regardless of duration.",
-              fallback: { true }),
-        .init(id: systemInstructionsKey + "__sync_design_system", label: "Synchronize Arbol UI changes",
-              detail: "Asks agents to update the Arbol design-system reference with observable UI changes.",
-              fallback: { true }),
-        .init(id: systemInstructionsKey + "__check_publication_privacy", label: "Check privacy before publication",
-              detail: "Asks agents to check material for credentials and private data before an authorized publication.",
-              fallback: { true }),
-        .init(id: systemInstructionsKey + "__redact_production_logs", label: "Redact production log reports",
-              detail: "Asks agents to redact guest and personal details from production log evidence in reports.",
-              fallback: { true }),
-        .init(id: systemInstructionsKey + "__queue_pr_findings", label: "Queue PR findings for human posting",
-              detail: "Keeps pull request findings in the review queue for the human reviewer to post.",
-              fallback: { true }),
-        .init(id: systemInstructionsKey + "__pause_at_application_review", label: "Stop at application review",
-              detail: "Stops job applications at the final review screen for the owner.",
-              fallback: { true })
+    private static let actionChecksKey = "agent_policy__system_instructions"
+    // No prompt carries these rules. Forester checks the action each one concerns (FOR-D151).
+    static let actionChecks = Self(id: actionChecksKey, label: "Action Checks", rules: [
+        .init(id: actionChecksKey + "__require_delegation_request", label: "Require authorization to delegate",
+              detail: "Refuses the first sub-agent start of a chat when the owner’s recent prompts do not ask for delegation.",
+              fallback: { true }, hooks: [.preToolUse]),
+        .init(id: actionChecksKey + "__require_reported_test_bug", label: "Require an owner-reported bug for retained tests",
+              detail: "At the first write to test source in a chat, answers that a retained regression test needs a bug the owner reported.",
+              fallback: { true }, hooks: [.preToolUse]),
+        .init(id: actionChecksKey + "__limit_unit_diagnostics", label: "Limit diagnostics to focused temporary unit tests",
+              detail: "At the first write to test source in a chat, answers that diagnostic unit tests stay focused and temporary.",
+              fallback: { true }, hooks: [.preToolUse]),
+        .init(id: actionChecksKey + "__exclude_integration_and_mocks", label: "Exclude integration tests and mocks",
+              detail: "At the first write to test source in a chat, answers that integration tests and mocks stay outside implementation Beats.",
+              fallback: { true }, hooks: [.preToolUse]),
+        .init(id: actionChecksKey + "__require_verification_scope", label: "Require scope for behavioral verification",
+              detail: "Refuses the first test run of a chat outside the top tier when the owner’s recent prompts do not ask for tests.",
+              fallback: { true }, hooks: [.preToolUse]),
+        .init(id: actionChecksKey + "__require_mid_tier_scope", label: "Require scope for mid-tier tests",
+              detail: "Refuses the first mid-tier test run of a chat when the owner’s recent prompts do not name that tier.",
+              fallback: { true }, hooks: [.preToolUse]),
+        .init(id: actionChecksKey + "__require_ingest_approval", label: "Require ingest authorization",
+              detail: "Refuses the first mycel ingest of a chat when the owner’s recent prompts do not ask for an ingest.",
+              fallback: { true }, hooks: [.preToolUse]),
+        .init(id: actionChecksKey + "__require_embedding_approval", label: "Require embedding authorization",
+              detail: "Refuses the first mycel embed or ingest --embed of a chat when the owner’s recent prompts do not ask for embedding.",
+              fallback: { true }, hooks: [.preToolUse]),
+        .init(id: actionChecksKey + "__require_pin_evidence", label: "Require evidence for provenance pin changes",
+              detail: "Refuses the first mycel confirm or mycel justify of a chat and asks for recorded conformance evidence.",
+              fallback: { true }, hooks: [.preToolUse]),
+        .init(id: actionChecksKey + "__record_long_job_owner", label: "Record long jobs with their owner",
+              detail: "Reports a shell command that ran past five minutes without bgjob once it ends.",
+              fallback: { true }, hooks: [.postToolUse]),
+        .init(id: actionChecksKey + "__limit_jobs_to_one_repo", label: "Limit Mycel jobs to one repository",
+              detail: "Refuses mycel ingest and mycel embed with --all, without --repo, or with several repositories.",
+              fallback: { true }, hooks: [.preToolUse]),
+        .init(id: actionChecksKey + "__sync_design_system", label: "Synchronize Arbol UI changes",
+              detail: "Refuses the first commit of a chat that changes UI sources in a repository whose AGENTS.md names arbol-design-system.",
+              fallback: { true }, hooks: [.preToolUse]),
+        .init(id: actionChecksKey + "__check_publication_privacy", label: "Check privacy before publication",
+              detail: "Refuses a git push once when its unpublished commits hold credential patterns or files that usually hold secrets.",
+              fallback: { true }, hooks: [.preToolUse]),
+        .init(id: actionChecksKey + "__queue_pr_findings", label: "Queue PR findings for human posting",
+              detail: "Refuses the first pull request review or comment of a chat when the owner’s recent prompts do not ask to post it.",
+              fallback: { true }, hooks: [.preToolUse])
     ])
+    // The instruction switches FOR-D151 removed. Saved values of them stay out of the list of other flags.
+    private static let removedInstructions = [
+        "require_validation_summary", "state_assumptions", "require_dependency_approval", "limit_edit_scope",
+        "require_fix_evidence", "cite_sources_for_findings", "require_migration_rollback",
+        "require_specified_behavior", "check_owner_goal_conflicts", "limit_delivery_scope", "separate_extra_work",
+        "require_rerun_approval", "require_applicable_runbooks", "require_prescribed_tool", "require_workflow_opt_in",
+        "require_corpus_placement", "exclude_runtime_output", "require_valid_source_refs", "split_long_jobs",
+        "redact_production_logs", "pause_at_application_review",
+    ].map { actionChecksKey + "__" + $0 }
 
     private static let gitIdentityKey = "agent_policy__git_identity"
     static let gitIdentity = Self(id: gitIdentityKey, label: "Git identity", rules: [
         .init(id: gitIdentityKey + "__require_owner_identity", label: "Require the configured Git identity",
-              detail: "On tells agents to use the configured author and committer identity. Check refuses a commit that carries another one.",
-              fallback: { true }, hooks: [.preToolUse, .commitMsg], offersCheck: true),
+              detail: "Refuses a commit whose author or committer differs from the configured Git identity.",
+              fallback: { true }, hooks: [.preToolUse, .commitMsg]),
         .init(id: gitIdentityKey + "__disallow_commit_attribution", label: "Exclude agent credit from commits",
-              detail: "On tells agents to omit agent credit from commit messages and trailers. Check refuses a commit message that has it.",
-              fallback: { true }, hooks: [.preToolUse, .commitMsg], offersCheck: true),
+              detail: "Refuses a commit message or trailer that credits an agent or a tool.",
+              fallback: { true }, hooks: [.preToolUse, .commitMsg]),
         .init(id: gitIdentityKey + "__disallow_pr_attribution", label: "Exclude agent credit from pull requests",
-              detail: "On tells agents to omit agent credit from pull request titles and descriptions. Check refuses a pull request that has it.",
-              fallback: { true }, hooks: [.preToolUse], offersCheck: true),
+              detail: "Refuses a pull request title or description with agent credit or a session link.",
+              fallback: { true }, hooks: [.preToolUse]),
         .init(id: gitIdentityKey + "__require_history_rewrite_request", label: "Require a request for identity rewrites",
-              detail: "On tells agents to get the owner’s request before rewriting identity or attribution history. Check refuses the first rewrite of a chat.",
-              fallback: { true }, hooks: [.preToolUse], offersCheck: true)
+              detail: "Refuses the first command of a chat that rewrites identity or attribution in existing history.",
+              fallback: { true }, hooks: [.preToolUse])
     ])
 
-    static let all = [forester, systemInstructions, gitIdentity, builds]
+    static let all = [forester, actionChecks, gitIdentity, builds]
     static let keys: Set<String> = {
         let current = all.flatMap { group in [group.id, group.modeKey] + group.rules.map(\.id) }
         let previous = [oldCueCards, oldNativeLaunches, oldEditing].flatMap { key in
             [key, key + "__group_override", key + "__last_position"]
         }
-        return Set(current + previous + retired)
+        return Set(current + previous + retired + removedInstructions)
     }()
 
     private static var cueSettingsFolder: URL {
@@ -325,17 +277,6 @@ private enum GroupMode: String, CaseIterable {
         case .on: true
         }
     }
-}
-
-/// How a rule that offers Check reaches the agent.
-private enum Delivery: String, CaseIterable {
-    case off = "Off"
-    case check = "Check"
-    case on = "On"
-
-    /// The profile attribute that marks Check on an enabled flag.
-    static let attribute = "delivery"
-    static let onViolation = "on_violation"
 }
 
 @MainActor
@@ -492,25 +433,6 @@ final class Editor: ObservableObject {
             }
         }
     }
-
-    /// Off saves the flag disabled and keeps its attribute. Check and On save it enabled with and without the attribute.
-    fileprivate func delivery(_ rule: RestrictionGroup.Rule) -> Binding<Delivery> {
-        Binding {
-            let values = self.snapshot?.values ?? [:]
-            guard self.enabled(rule, values: values) else { return .off }
-            return values[rule.id]?[Delivery.attribute] as? String == Delivery.onViolation ? .check : .on
-        } set: { delivery in
-            _ = self.edit { values in
-                values[rule.id, default: [:]]["enabled"] = delivery != .off
-                switch delivery {
-                case .off: break
-                case .check: values[rule.id]?[Delivery.attribute] = Delivery.onViolation
-                case .on: values[rule.id]?.removeValue(forKey: Delivery.attribute)
-                }
-            }
-        }
-    }
-
 }
 
 struct FlagWindow: View {
@@ -695,17 +617,10 @@ struct FlagWindow: View {
             .frame(minHeight: 34)
 
             ForEach(group.rules) { rule in
-                Group {
-                    if rule.offersCheck {
-                        deliveryRow(rule)
-                    } else {
-                        flagRow(rule.label, key: rule.id, isOn: editor.setting(rule), detail: rule.detail,
-                                hooks: rule.hooks)
-                    }
-                }
-                .saturation(dimmed ? 0 : 1)
-                .opacity(dimmed ? 0.55 : 1)
-                .padding(.leading, 17)
+                flagRow(rule.label, key: rule.id, isOn: editor.setting(rule), detail: rule.detail, hooks: rule.hooks)
+                    .saturation(dimmed ? 0 : 1)
+                    .opacity(dimmed ? 0.55 : 1)
+                    .padding(.leading, 17)
             }
         }
     }
@@ -731,67 +646,6 @@ struct FlagWindow: View {
             .contextMenu { Button("Remove…") { removing = flag } }
     }
 
-    private func flagLabel(_ title: String, detail: String?, hookNames: String) -> some View {
-        VStack(alignment: .leading, spacing: 3) {
-            Text(title)
-            if let detail {
-                Text(detail).font(.caption).foregroundStyle(.secondary).accessibilityHidden(true)
-            }
-            if !hookNames.isEmpty {
-                Text(hookNames).font(.system(.caption2, design: .monospaced)).foregroundStyle(.secondary)
-                    .accessibilityHidden(true)
-            }
-        }
-        .fixedSize(horizontal: false, vertical: true)
-        .padding(.vertical, detail == nil ? 0 : 5)
-    }
-
-    /// Reports the hovered row, so the window shows its code key above it.
-    private func hoverTracked(_ row: some View, key: String) -> some View {
-        row.frame(minHeight: 34)
-            .contentShape(Rectangle())
-            .onHover { inside in
-                if inside { hoveredFlag = key }
-                else if hoveredFlag == key { hoveredFlag = nil }
-            }
-            .anchorPreference(key: HoveredFlagBounds.self, value: .bounds) {
-                hoveredFlag == key ? $0 : nil
-            }
-    }
-
-    /// A rule with three states. Command-click on its text selects the row, as on a switch row.
-    private func deliveryRow(_ rule: RestrictionGroup.Rule) -> some View {
-        let hookNames = rule.hooks.map(\.rawValue).joined(separator: " · ")
-        return HStack(spacing: 8) {
-            if selecting {
-                Toggle(isOn: selection(of: rule.id)) { Text(rule.label) }
-                    .toggleStyle(.checkbox)
-                    .labelsHidden()
-            }
-            hoverTracked(HStack {
-                flagLabel(rule.label, detail: rule.detail, hookNames: hookNames)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .contentShape(Rectangle())
-                    .onTapGesture {
-                        if NSEvent.modifierFlags.contains(.command) { toggleSelection(rule.id) }
-                    }
-                Picker(rule.label, selection: editor.delivery(rule)) {
-                    ForEach(Delivery.allCases, id: \.self) { delivery in
-                        Text(delivery.rawValue).tag(delivery)
-                    }
-                }
-                .pickerStyle(.segmented)
-                .labelsHidden()
-                .fixedSize(horizontal: true, vertical: false)
-                .accessibilityHint([rule.detail, "Forester hooks in Check: \(hookNames).", rule.id]
-                    .joined(separator: " "))
-                .accessibilityActions {
-                    Button(selected.contains(rule.id) ? "Deselect" : "Select") { toggleSelection(rule.id) }
-                }
-            }, key: rule.id)
-        }
-    }
-
     private func flagRow(_ title: String, key: String, isOn: Binding<Bool>, detail: String? = nil,
                          hooks: [RestrictionGroup.Hook] = [], selectable: Bool = true) -> some View {
         let hookNames = hooks.map(\.rawValue).joined(separator: " · ")
@@ -801,11 +655,30 @@ struct FlagWindow: View {
                     .toggleStyle(.checkbox)
                     .labelsHidden()
             }
-            hoverTracked(
-                Toggle(isOn: isOn) { flagLabel(title, detail: detail, hookNames: hookNames) }
-                    .toggleStyle(FlagToggleStyle(commandClick: selectable ? { toggleSelection(key) } : nil)),
-                key: key
-            )
+            Toggle(isOn: isOn) {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(title)
+                    if let detail {
+                        Text(detail).font(.caption).foregroundStyle(.secondary).accessibilityHidden(true)
+                    }
+                    if !hooks.isEmpty {
+                        Text(hookNames).font(.system(.caption2, design: .monospaced)).foregroundStyle(.secondary)
+                            .accessibilityHidden(true)
+                    }
+                }
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.vertical, detail == nil ? 0 : 5)
+            }
+                .toggleStyle(FlagToggleStyle(commandClick: selectable ? { toggleSelection(key) } : nil))
+                .frame(minHeight: 34)
+                .contentShape(Rectangle())
+                .onHover { inside in
+                    if inside { hoveredFlag = key }
+                    else if hoveredFlag == key { hoveredFlag = nil }
+                }
+                .anchorPreference(key: HoveredFlagBounds.self, value: .bounds) {
+                    hoveredFlag == key ? $0 : nil
+                }
                 .accessibilityLabel(title)
                 .accessibilityHint([detail, hooks.isEmpty ? nil : "Forester hooks: \(hookNames).", key]
                     .compactMap { $0 }.joined(separator: " "))
