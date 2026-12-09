@@ -18,6 +18,7 @@ from typing import Any
 from arbol_installation.paths import (
     build_payload_directory,
     build_registry,
+    installation_root,
     launcher_directory,
     native_rollback_archive,
     prepare_private,
@@ -60,6 +61,8 @@ from .service import (
 BROWSER = "arbol-browser"
 LEGACY_EXCHANGE_ROUTE = "arbol-exchanges"
 LEGACY_EXCHANGE_ENTRY = "bin/arbol-exchanges"
+BUILDS_GROUP = "arbol_builds"
+FLAG_KEY = re.compile(r"[a-z][a-zA-Z0-9_-]{0,63}")
 # The legacy Build gates also exercise external processes, database fixtures, or
 # native qualification. Select only the package's existing isolated unit cases.
 LEGACY_UNITS = {
@@ -156,6 +159,24 @@ def check_candidate(folder: Path) -> tuple[Record, Record, Path]:
             or version != record["packageVersion"] or recipe["entry"] != record["entry"]):
         raise ValueError("The source checkout changed after packaging. Rebuild the component from clean source.")
     return record, recipe, repo
+
+
+def test_free_default(home: Path) -> bool:
+    """Read the owner's promotion default. Missing or invalid profiles keep it test-free."""
+    path = installation_root(home) / "appconfig" / "Arbol:Local:Features.json"
+    try:
+        profile = json.loads(path.read_bytes())
+    except (OSError, ValueError, RecursionError):
+        return True
+    if not isinstance(profile, dict) or any(
+        not FLAG_KEY.fullmatch(key)
+        or not isinstance(entry, dict)
+        or type(entry.get("enabled")) is not bool
+        for key, entry in profile.items()
+    ):
+        return True
+    flags = {key: entry["enabled"] for key, entry in profile.items()}
+    return flags.get(f"{BUILDS_GROUP}__group_override", flags.get(f"{BUILDS_GROUP}__limit_promotion_tests", True))
 
 
 def run_units(folder: Path, record: Record, recipe: Record, repo: Path) -> list[Record]:

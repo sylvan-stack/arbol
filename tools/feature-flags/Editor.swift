@@ -30,7 +30,12 @@ private struct RestrictionGroup: Identifiable {
     static let temporaryOutline = Rule(id: "arbol_builds__temporary_outline", label: "Show temporary Build outline",
                                        detail: "Outlines preview and candidate windows in orange.",
                                        fallback: { true })
-    static let builds = Self(id: "arbol_builds", label: "Builds", rules: [temporaryOutline])
+    static let builds = Self(id: "arbol_builds", label: "Builds", rules: [
+        temporaryOutline,
+        .init(id: "arbol_builds__limit_promotion_tests", label: "Keep stable promotion test-free by default",
+              detail: "Sets the default for arbol-builds promote. Off selects the candidate’s unit tests.",
+              fallback: { true })
+    ])
 
     private static let oldCueCards = "agent_policy__cue_cards"
     private static let oldNativeLaunches = "agent_policy__native_launches"
@@ -168,7 +173,16 @@ private struct RestrictionGroup: Identifiable {
         .init(id: systemInstructionsKey + "__limit_unit_diagnostics", label: "Limit diagnostics to focused temporary unit tests",
               detail: "Keeps unit diagnostics focused on the implementation issue and discards temporary source.", fallback: { true }),
         .init(id: systemInstructionsKey + "__exclude_integration_and_mocks", label: "Exclude integration tests and mocks",
-              detail: "Keeps integration tests and mocks outside implementation Beats.", fallback: { true })
+              detail: "Keeps integration tests and mocks outside implementation Beats.", fallback: { true }),
+        .init(id: systemInstructionsKey + "__require_verification_scope", label: "Require scope for behavioral verification",
+              detail: "At Steady Intake, asks for explicit scope before behavioral verification outside the promotion unit selection.",
+              fallback: { true }),
+        .init(id: systemInstructionsKey + "__require_mid_tier_scope", label: "Require scope for mid-tier tests",
+              detail: "At Steady Intake, requires an explicit mid-tier request even when other verification is in scope.",
+              fallback: { true }),
+        .init(id: systemInstructionsKey + "__require_rerun_approval", label: "Require fresh approval for applicable reruns",
+              detail: "At Steady Intake, requires fresh approval for reruns when the component requires per-run consent.",
+              fallback: { true })
     ])
 
     private static let gitIdentityKey = "agent_policy__git_identity"

@@ -42,12 +42,13 @@ from .service import (
 )
 from .unused import prune_browser_releases, prune_unused
 
+PROMOTE_USAGE = "promote <candidate-folder> [--unit-tests | --no-tests]"
 USAGE = ("arbol-builds build <component> [--repo <folder>] [--release-to <new-evidence-directory>] "
          "[--browser-release <review-commit>] [--check <name>] [--package-only | --stable-candidate] "
          "| release <component> [--commit <merged-sha>] [--repo <folder>] [--browser-release <review>] "
          "| activate <component>@<stable-build> --instance <identity> --running-build <build> "
          "| switch-after-work <driver>@<build> --instance <invocation> --running-build <build> "
-         "| select-driver <component>@<build> | promote <candidate-folder> [--unit-tests] | catalog | maintenance "
+         f"| select-driver <component>@<build> | {PROMOTE_USAGE} | catalog | maintenance "
          "| workspace run <component> -- <command> | workspace log <component> <run> "
          "| cleanup status | cleanup dry-run | cleanup run | cleanup keep <run-directory> --minutes <5-60> "
          "| list [<component>] | show <component>[@<build>] "
@@ -254,12 +255,19 @@ def main(args: list[str]) -> int:
                             already_restored="--already-restored" in values))
             return 0
         if args[:1] == ["promote"]:
-            flags_allowed = {"--show-builder", "--unit-tests"}
+            flags_allowed = {"--show-builder", "--unit-tests", "--no-tests"}
             words, flags = options(args[1:], sorted(flags_allowed), flags_allowed)
-            if len(words) != 1:
-                raise ValueError("Usage: arbol-builds promote <candidate-folder> [--unit-tests].")
-            from .promotion import promote
-            output(promote(Path(words[0]), show_builder="--show-builder" in flags, unit_tests="--unit-tests" in flags))
+            if len(words) != 1 or {"--unit-tests", "--no-tests"} <= flags.keys():
+                raise ValueError(f"Usage: arbol-builds {PROMOTE_USAGE}.")
+            from .promotion import promote, test_free_default
+
+            if "--unit-tests" in flags:
+                unit_tests = True
+            elif "--no-tests" in flags:
+                unit_tests = False
+            else:
+                unit_tests = not test_free_default(Path.home())
+            output(promote(Path(words[0]), show_builder="--show-builder" in flags, unit_tests=unit_tests))
             return 0
         if args[:1] == ["browser-release"]:
             home = Path(pwd.getpwuid(os.getuid()).pw_dir)

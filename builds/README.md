@@ -65,6 +65,11 @@ stay informational. Use the tray for supported instance-specific activation and 
 The existing `build --stable-candidate` and `promote` commands remain available for
 explicit candidate workflows. `arbol-builds catalog` refreshes the projection on demand.
 
+`arbol-builds promote <candidate-folder>` reads **Builds → Keep stable promotion
+test-free by default**. On skips tests. Off selects the exact candidate's
+promotion unit checks. `--unit-tests` and `--no-tests` select the mode for one
+command. Required signature and compatibility checks apply in both modes.
+
 For the Arbol Backend and the Steady and Trivial Trunks, prepare a stable
 candidate and promote it during the [Exchange writer release](../database/README.md#database-recovery-before-reopening).
 The installed launcher and active writer authorization must select the same Build.
