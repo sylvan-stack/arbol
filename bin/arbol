@@ -1,5 +1,8 @@
 #!/bin/sh
-root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
+# ~/.arbol/bin/arbol is a link to this file in the Installed Build.
+self=$0
+[ ! -L "$self" ] || self=$(readlink "$self")
+root=$(CDPATH= cd -- "$(dirname -- "$self")/.." && pwd)
 if [ -x "$root/runtime/python/bin/python3.14" ]; then
   exec "$root/runtime/python/bin/python3.14" -I -B "$root/bin/arbol_entry.py" "$@"
 fi

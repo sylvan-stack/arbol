@@ -1,24 +1,18 @@
-"""Installed paths shared by the Arbol tools and standalone launchers (ARC-5).
+"""Installed paths shared by the Arbol programs (ARC-5).
 
-Every installed program, registry, Build, tool, launcher and app bundle is under `~/.arbol` (ARC-5.12 to
-ARC-5.16): launchers in `bin/`, registries and installed Builds in `builds/`, tools with their runtimes in
-`tools/<tool>/`, app bundles in `apps/` and each tool's private state in `state/<tool>/`. Nothing is created
-in `~/.local` or `~/Library/Application Support`, and in `~/Applications` only the proxy apps that start the
-installed apps (ARC-5.18). The `legacy_*` places are where the installation was before 1 December 2026; only the
-one-time relocation reads them.
+Every installed program, tool and app bundle is under `~/.arbol` (ARC-5.12 to ARC-5.16): commands in `bin/`, the
+Installed Build of each command-line component in `installed/<component>/<build>/`, tools with their runtimes in
+`tools/<tool>/`, app bundles in `apps/` and each tool's private state in `state/<tool>/`. Nothing is created in
+`~/.local` or `~/Library/Application Support`, and in `~/Applications` only the proxy apps that start the
+installed apps (ARC-5.18). A Candidate, a Build made for testing, is in `~/Builds/arbol-candidates/`.
 """
 
-import json
 import os
-import re
 import stat
 from pathlib import Path
 
 INSTALLATION_LAYOUT = 2
 EXCHANGE_RUNTIME_COMMAND = "_exchange-runtime"
-BUILDS_TOOL = "arbol-builds"
-BUILDS_GROUP = "arbol_builds"
-FLAG_KEY = re.compile(r"[a-z][a-zA-Z0-9_-]{0,63}")
 
 
 def _account(home: Path | None) -> Path:
@@ -29,89 +23,25 @@ def installation_root(home: Path | None = None) -> Path:
     return _account(home) / ".arbol"
 
 
-def builds_flag(home: Path, flag: str) -> bool:
-    """Read an On-by-default Builds flag with the local group override."""
-    path = installation_root(home) / "appconfig" / "Arbol:Local:Features.json"
-    try:
-        profile = json.loads(path.read_bytes())
-    except (OSError, ValueError, RecursionError):
-        return True
-    if not isinstance(profile, dict) or any(
-        not FLAG_KEY.fullmatch(key)
-        or not isinstance(entry, dict)
-        or type(entry.get("enabled")) is not bool
-        for key, entry in profile.items()
-    ):
-        return True
-    flags: dict[str, bool] = {key: entry["enabled"] for key, entry in profile.items()}
-    return flags.get(f"{BUILDS_GROUP}__group_override", flags.get(f"{BUILDS_GROUP}__{flag}", True))
-
-
-def validate_stable_destination(path: Path, area: Path, *, require_physical: bool) -> None:
-    """Keep the selected destination inside its managed area in both modes."""
-    resolved = path.resolve()
-    if not resolved.is_relative_to(area) or (resolved == area and path != area):
-        raise ValueError(f"Stable destination must remain inside {area}: {path}")
-    if require_physical and resolved != path:
-        raise ValueError(f"Stable destination must use its physical path: {path}")
-
-
 def launcher_directory(home: Path | None = None) -> Path:
-    """Every Sylvan Stack command; the owner's shell finds them through PATH (ARC-5.14)."""
+    """Every Sylvan Stack command. The owner's shell finds them through PATH (ARC-5.14)."""
     return installation_root(home) / "bin"
 
 
-def builds_directory(home: Path | None = None) -> Path:
-    """The installed Build registries and installed Builds of every component, and the stable catalog."""
-    return installation_root(home) / "builds"
+def installed_builds(home: Path | None = None) -> Path:
+    """The Installed Build of each command-line component, `<component>/<build>/`. Each command in `bin/` is a
+    link to the entry of its component's Installed Build."""
+    return installation_root(home) / "installed"
 
 
-def build_registry(home: Path | None = None) -> Path:
-    return builds_directory(home) / "arbol"
-
-
-def stable_payloads(home: Path | None = None) -> Path:
-    """The installed (stable) Builds of the canonical registry, one folder per component and Build."""
-    return builds_directory(home) / "arbol-stable"
-
-
-def native_rollback_archive(home: Path | None = None) -> Path:
-    """The signed bundles kept to roll a native component back, per component and Build."""
-    return builds_directory(home) / "arbol-rollback-apps"
-
-
-def build_payload_directory(
-    registry: str | Path, component: str, build: str, *, home: Path | None = None,
-) -> Path:
-    account = _account(home)
-    root = Path(registry)
-    if root.resolve() == build_registry(account).resolve():
-        root = stable_payloads(account)
-    return root / component / build
+def candidates_directory(home: Path | None = None) -> Path:
+    """The Candidates, Builds made for testing, `<component>/<build>/`."""
+    return _account(home) / "Builds/arbol-candidates"
 
 
 def tool_directory(tool: str, home: Path | None = None) -> Path:
     """An installed tool with its pinned runtime."""
     return installation_root(home) / "tools" / tool
-
-
-def builds_tool_for(launchers: Path, home: Path | None = None) -> Path:
-    """The arbol-builds tool serving a launcher folder: `~/.arbol/tools/arbol-builds` for the installed
-    `~/.arbol/bin`, a hidden `.arbol-builds` beside the launchers of any other folder."""
-    if os.path.abspath(launchers) == os.path.abspath(launcher_directory(home)):
-        return tool_directory(BUILDS_TOOL, home)
-    return launchers / ".arbol-builds"
-
-
-def tool_state(tool: str, home: Path | None = None) -> Path:
-    """A tool's private state (ARC-5.13)."""
-    return installation_root(home) / "state" / tool
-
-
-def build_workspaces(home: Path | None = None) -> Path:
-    """The disposable Build workspaces: scratch output outside the installation, one private folder per run.
-    Nothing installed resolves through it; arbol-builds registers each run before use and reclaims it."""
-    return _account(home) / "Library/Caches/arbol-builds/workspaces"
 
 
 def apps_directory(home: Path | None = None) -> Path:
@@ -146,7 +76,20 @@ def database_settings(home: Path | None = None) -> Path:
     return installation_root(home) / "database.json"
 
 
-# The places retired on 1 December 2026 (ARC-D97), read to recognise files left from before the move.
+# The places of earlier layouts. The recovery tools in `database/` read them to verify archived releases.
+# Until 9 December 2026 a numbered registry kept every Build of a component.
+RETIRED_BUILDS_TOOL = "arbol-builds"
+
+
+def retired_build_registry(home: Path | None = None) -> Path:
+    return installation_root(home) / "builds/arbol"
+
+
+def retired_build_payloads(home: Path | None = None) -> Path:
+    return installation_root(home) / "builds/arbol-stable"
+
+
+# The places retired on 1 December 2026 (ARC-D97).
 def legacy_registries(home: Path | None = None) -> Path:
     return _account(home) / "Builds/registries"
 

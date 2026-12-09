@@ -613,7 +613,7 @@ def verify_qualification(value: dict[str, Any], candidates: list[dict[str, Any]]
 
 def exchange_transition_evidence(inventory: dict[str, Any], builds: list[dict[str, Any]], output: Path) -> dict[str, Any]:
     """Capture the installed Builds and their selected stable routes."""
-    from arbol_installation.paths import BUILDS_TOOL, launcher_directory, stable_payloads, tool_directory
+    from arbol_installation.paths import RETIRED_BUILDS_TOOL, launcher_directory, retired_build_payloads, tool_directory
 
     spec = exchange_transition_spec(inventory["exchangeTransition"])
     required = {"arbol", "arbol-trunk/steady", "arbol-trunk/trivial"}
@@ -624,7 +624,7 @@ def exchange_transition_evidence(inventory: dict[str, Any], builds: list[dict[st
     for index, (item, build) in enumerate(zip(items, builds, strict=True)):
         component, number = build["component"], build["build"]
         folder = Path(item["directory"])
-        expected = stable_payloads() / component / number
+        expected = retired_build_payloads() / component / number
         if folder != expected or folder.resolve(strict=True) != expected:
             raise RecoveryError("Exchange capture requires the exact installed stable payload path.")
         record = document(folder / "build.json")
@@ -667,7 +667,7 @@ def exchange_transition_evidence(inventory: dict[str, Any], builds: list[dict[st
             if not lines[0].startswith(b"#!") or not lines[0].endswith(b" -ISB") or lines[marker_index + 1:] != expected_body:
                 raise RecoveryError("A selected stable entry does not execute its recorded payload entry.")
             interpreter = Path(os.fsdecode(lines[0][2:-5]))
-            runtime = (tool_directory(BUILDS_TOOL) / "runtime").resolve(strict=True)
+            runtime = (tool_directory(RETIRED_BUILDS_TOOL) / "runtime").resolve(strict=True)
             actual_interpreter = interpreter.resolve(strict=True)
             if (not interpreter.is_absolute() or not actual_interpreter.is_relative_to(runtime)
                     or not actual_interpreter.is_file() or not os.access(actual_interpreter, os.X_OK)):

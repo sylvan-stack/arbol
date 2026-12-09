@@ -31,14 +31,14 @@ from arbol_installation.exchange_release import (
     verify_authorization,
 )
 from arbol_installation.paths import (
-    BUILDS_TOOL,
-    build_registry,
+    RETIRED_BUILDS_TOOL,
     launcher_directory,
     legacy_aliases,
     legacy_launchers,
     legacy_library,
     legacy_registries,
-    stable_payloads,
+    retired_build_payloads,
+    retired_build_registry,
     tool_directory,
 )
 
@@ -159,10 +159,10 @@ def managed_inventory(*, allow_missing: bool = False,
                       create_guards: bool = False) -> Iterator[tuple[dict[str, Any], tuple[str, ...]]]:
     """Inventory the managed writers and hold their selection locks through use."""
     home = Path.home()
-    registry = build_registry(home)
-    stable = stable_payloads(home)
+    registry = retired_build_registry(home)
+    stable = retired_build_payloads(home)
     launchers = launcher_directory(home)
-    tool = tool_directory(BUILDS_TOOL, home)
+    tool = tool_directory(RETIRED_BUILDS_TOOL, home)
     with ExitStack() as stack:
         for root in (home, registry, stable, launchers, tool):
             physical(root)
@@ -457,7 +457,7 @@ def operate(spec: dict[str, Any], command: Literal["prepare", "status", "drain",
     records = verify_inputs(spec, command)
     item = spec[role]
     selected_record = records[role]
-    package = (stable_payloads() / "arbol"
+    package = (retired_build_payloads() / "arbol"
                / next(row["build"] for row in selected_record["builds"] if row["component"] == "arbol"))
     ctx = context(package, {})
     if asyncio.run(inspect_database(ctx, spec["source"], idle=False)) != spec["schema"]:

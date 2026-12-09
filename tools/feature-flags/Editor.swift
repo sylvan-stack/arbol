@@ -14,24 +14,23 @@ private struct RestrictionGroup: Identifiable {
     let rules: [Rule]
 
     var modeKey: String { id + "__group_override" }
-    static let temporaryOutline = Rule(id: "arbol_builds__temporary_outline", label: "Show temporary Build outline",
-                                       detail: "Outlines preview and candidate windows in orange.",
+    static let temporaryOutline = Rule(id: "arbol_builds__temporary_outline", label: "Show Candidate outline",
+                                       detail: "Outlines the windows of a Candidate in orange.",
                                        fallback: true)
     static let builds = Self(id: "arbol_builds", label: "Builds", rules: [
-        temporaryOutline,
-        .init(id: "arbol_builds__limit_promotion_tests", label: "Keep stable promotion test-free by default",
-              detail: "Sets the default for arbol-builds promote. Off selects the candidate’s unit tests.",
-              fallback: true),
-        .init(id: "arbol_builds__require_stable_install_paths", label: "Require stable installation locations",
-              detail: "Requires physical destinations in arbol-builds release and promote. Off allows supported aliases within the same managed area.",
-              fallback: true)
+        temporaryOutline
     ])
 
     static let all = [builds]
     static let keys = Set(all.flatMap { group in [group.id, group.modeKey] + group.rules.map(\.id) })
 
-    /// Forester is retired. Saved values of its switches stay in the profile and out of the window.
-    static func isRetired(_ key: String) -> Bool { key.hasPrefix("agent_policy__") }
+    /// The switches of the removed build tool arbol-builds.
+    static let removedKeys: Set<String> = ["arbol_builds__limit_promotion_tests",
+                                           "arbol_builds__require_stable_install_paths"]
+
+    /// Forester and arbol-builds are retired. Saved values of their switches stay in the profile and out of
+    /// the window.
+    static func isRetired(_ key: String) -> Bool { key.hasPrefix("agent_policy__") || removedKeys.contains(key) }
 }
 
 private enum GroupMode: String, CaseIterable {
@@ -85,7 +84,7 @@ final class Editor: ObservableObject {
             return "Start with a lowercase letter. Use up to 64 letters, digits, hyphens or underscores."
         }
         if RestrictionGroup.keys.contains(draft) { return "This key is managed in its restriction group." }
-        if RestrictionGroup.isRetired(draft) { return "Keys that start with agent_policy__ belong to retired switches." }
+        if RestrictionGroup.isRetired(draft) { return "This key belongs to a retired switch." }
         if snapshot?.values[draft] != nil { return "This key already exists." }
         return nil
     }

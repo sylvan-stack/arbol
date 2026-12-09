@@ -28,8 +28,6 @@ from build_support import archive, pin, target  # noqa: E402
 sys.path.insert(0, str(ROOT))
 from tools.elma_bundle import package as package_elma  # noqa: E402
 
-SOURCE_ONLY_TOP = "tests/top/test_top_roots.py"
-
 
 def packaged_top(root: Path, inventory: list[dict[str, Any]]) -> set[str]:
     """Select the active Build cases and fail on missing or commented definitions."""
@@ -47,7 +45,7 @@ def packaged_top(root: Path, inventory: list[dict[str, Any]]) -> set[str]:
             for method in cls.body
         ) for cls in modules[relative].body):
             raise ValueError(f"Missing top-tier definition: {item['id']}")
-    return set(modules) - {SOURCE_ONLY_TOP}
+    return set(modules)
 
 
 def database_operator(folder: Path, operation: str) -> None:
@@ -88,7 +86,7 @@ def package(root: Path = ROOT) -> Path:
     if probe.strip() != pinned["version"]:
         raise ValueError("The unpacked interpreter differs from its pin.")
     ignore = shutil.ignore_patterns("__pycache__", "*.pyc", ".DS_Store")
-    shutil.copytree(root / "src/arbol_builds", folder / "src/arbol_builds", ignore=ignore)
+    shutil.copytree(root / "src/arbol_agents", folder / "src/arbol_agents", ignore=ignore)
     shutil.copytree(root / "src/arbol_installation", folder / "src/arbol_installation", ignore=ignore)
     shutil.copytree(root / "src/arbol_backend", folder / "src/arbol_backend", ignore=ignore)
     shutil.copytree(root / "src/arbol_import", folder / "src/arbol_import", ignore=ignore)
@@ -123,7 +121,7 @@ def package(root: Path = ROOT) -> Path:
     for name in ("backend_package.py", "check_backend.py", "python-distribution.json"):
         shutil.copy2(root / "scripts" / name, folder / "scripts" / name)
     (folder / "bin").mkdir()
-    for name in ("arbol", "arbol_entry.py"):
+    for name in ("arbol", "arbol_entry.py", "arbol-trunk", "trunk_entry.py", "arbol-agents", "agents_entry.py"):
         shutil.copy2(root / "bin" / name, folder / "bin" / name)
     for name in ("package.json", "pyproject.toml", ".python-version", "uv.lock", "arbol-build.json"):
         shutil.copy2(root / name, folder / name)
