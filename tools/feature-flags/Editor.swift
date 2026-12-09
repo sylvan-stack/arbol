@@ -34,6 +34,9 @@ private struct RestrictionGroup: Identifiable {
         temporaryOutline,
         .init(id: "arbol_builds__limit_promotion_tests", label: "Keep stable promotion test-free by default",
               detail: "Sets the default for arbol-builds promote. Off selects the candidate’s unit tests.",
+              fallback: { true }),
+        .init(id: "arbol_builds__require_stable_install_paths", label: "Require stable installation locations",
+              detail: "Requires physical destinations in arbol-builds release and promote. Off allows supported aliases within the same managed area.",
               fallback: { true })
     ])
 
@@ -131,7 +134,13 @@ private struct RestrictionGroup: Identifiable {
               detail: "Asks about an unclear blocker in an opted-in chat. Applies at native Stop and after Pi settles.", fallback: { true }, hooks: [.stop]),
         .init(id: "agent_policy__forester__show_build_output_reminder", label: "Show build output reminder",
               detail: "Reminds the agent once per session where to put temporary builds and when they are cleaned up.",
-              fallback: { true }, hooks: [.preToolUse])
+              fallback: { true }, hooks: [.preToolUse]),
+        .init(id: "agent_policy__forester__confine_build_outputs", label: "Confine temporary output to the allocated workspace",
+              detail: "Limits writes within the temporary Build root to the allocated run in forester builds run.",
+              fallback: { true }),
+        .init(id: "agent_policy__forester__protect_installed_builds", label: "Protect installed registries during temporary Builds",
+              detail: "Blocks writes to the installed Arbol and Mycel Build registries in forester builds run.",
+              fallback: { true })
     ])
 
     private static let systemInstructionsKey = "agent_policy__system_instructions"

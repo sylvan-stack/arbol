@@ -16,12 +16,16 @@ from pathlib import Path
 from typing import Any
 
 from arbol_installation.paths import (
+    apps_directory,
+    browser_support,
     build_payload_directory,
     build_registry,
-    installation_root,
+    builds_flag,
     launcher_directory,
     native_rollback_archive,
     prepare_private,
+    stable_payloads,
+    validate_stable_destination,
 )
 
 from .candidates import candidate_lease, managed_run, promotion_run, run_component
@@ -61,8 +65,6 @@ from .service import (
 BROWSER = "arbol-browser"
 LEGACY_EXCHANGE_ROUTE = "arbol-exchanges"
 LEGACY_EXCHANGE_ENTRY = "bin/arbol-exchanges"
-BUILDS_GROUP = "arbol_builds"
-FLAG_KEY = re.compile(r"[a-z][a-zA-Z0-9_-]{0,63}")
 # The legacy Build gates also exercise external processes, database fixtures, or
 # native qualification. Select only the package's existing isolated unit cases.
 LEGACY_UNITS = {
@@ -163,20 +165,28 @@ def check_candidate(folder: Path) -> tuple[Record, Record, Path]:
 
 def test_free_default(home: Path) -> bool:
     """Read the owner's promotion default. Missing or invalid profiles keep it test-free."""
-    path = installation_root(home) / "appconfig" / "Arbol:Local:Features.json"
-    try:
-        profile = json.loads(path.read_bytes())
-    except (OSError, ValueError, RecursionError):
-        return True
-    if not isinstance(profile, dict) or any(
-        not FLAG_KEY.fullmatch(key)
-        or not isinstance(entry, dict)
-        or type(entry.get("enabled")) is not bool
-        for key, entry in profile.items()
-    ):
-        return True
-    flags: dict[str, bool] = {key: entry["enabled"] for key, entry in profile.items()}
-    return flags.get(f"{BUILDS_GROUP}__group_override", flags.get(f"{BUILDS_GROUP}__limit_promotion_tests", True))
+    return builds_flag(home, "limit_promotion_tests")
+
+
+def check_stable_install_paths(home: Path, component: str) -> None:
+    """Check the paths used by the same component installer in release and promotion."""
+    registry = build_registry(home)
+    launchers = launcher_directory(home)
+    validate_stable_destination(registry / component, registry, require_physical=True)
+    validate_stable_destination(launchers, launchers, require_physical=True)
+    require_physical = builds_flag(home, "require_stable_install_paths")
+    if component in NATIVE_APPLICATIONS:
+        archive = native_rollback_archive(home)
+        validate_stable_destination(archive / component, archive, require_physical=True)
+        apps = apps_directory(home)
+        for bundle in native_bundles(home, component):
+            validate_stable_destination(bundle, apps, require_physical=require_physical)
+    elif component == BROWSER:
+        validate_stable_destination(browser_support(home), apps_directory(home), require_physical=require_physical)
+    else:
+        # Launcher records, guarded Driver installs and recovery use physical payload paths.
+        payloads = stable_payloads(home)
+        validate_stable_destination(payloads / component, payloads, require_physical=True)
 
 
 def run_units(folder: Path, record: Record, recipe: Record, repo: Path) -> list[Record]:
@@ -612,6 +622,7 @@ def _promote(home: Path, folder: Path, *, show_builder: bool, unit_tests: bool) 
 
     record, recipe, repo = check_candidate(folder)
     component, build = record["component"], record["build"]
+    check_stable_install_paths(home, component)
     closed: set[str] | None = None
     try:
         with stable_lock(home, component) as registry:
