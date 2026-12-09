@@ -24,17 +24,19 @@ LEASES = {WORKSPACE: "use.lock", CANDIDATE: "use.lock", FORESTER: ".forester-lea
 RUN_ID = re.compile(r"[0-9a-f]{32}")
 RELEASED_QUEUE = ".arbol-released"
 MAX_HOLD_MINUTES = 60
-_SCHEMA = """
+_RUNS_TABLE = """
 CREATE TABLE IF NOT EXISTS runs (
     path TEXT PRIMARY KEY, kind TEXT NOT NULL, component TEXT NOT NULL,
-    device INTEGER, inode INTEGER, birth INTEGER,
+    inode INTEGER, birth INTEGER,
     created REAL NOT NULL, finished REAL, outcome TEXT, hold_minutes INTEGER
 );
+"""
+_SCHEMA = _RUNS_TABLE + """
 CREATE TABLE IF NOT EXISTS activity (id INTEGER PRIMARY KEY CHECK (id = 1), touched REAL NOT NULL);
 CREATE TABLE IF NOT EXISTS bindings (path TEXT PRIMARY KEY, parents TEXT NOT NULL, evidence TEXT, digest TEXT);
 CREATE TABLE IF NOT EXISTS producers (path TEXT PRIMARY KEY, pid INTEGER NOT NULL);
 """
-Identity = tuple[int, int, int]
+Identity = tuple[int, int]
 
 
 @dataclass(frozen=True)
@@ -53,7 +55,7 @@ class Run:
 
 
 def identity(info: os.stat_result) -> Identity:
-    return info.st_dev, info.st_ino, round(info.st_birthtime * 1_000_000_000)
+    return info.st_ino, round(info.st_birthtime * 1_000_000_000)
 
 
 def _physical(path: Path, *, private_mode: bool = False) -> os.stat_result:
@@ -127,8 +129,33 @@ def database(home: Path) -> Iterator[sqlite3.Connection]:
         _dbfile(path)
     with closing(sqlite3.connect(path, timeout=5)) as db:
         db.executescript(_SCHEMA)
+        _drop_volume_numbers(db)
         with db:
             yield db
+
+
+def _has_volume_numbers(db: sqlite3.Connection) -> bool:
+    return any(column[1] == 'device' for column in db.execute('PRAGMA table_info(runs)'))
+
+
+def _drop_volume_numbers(db: sqlite3.Connection) -> None:
+    """A registry written by an earlier version holds a volume number beside each inode."""
+    if not _has_volume_numbers(db):
+        return
+    with db:
+        db.execute('BEGIN IMMEDIATE')
+        if not _has_volume_numbers(db):
+            return
+        for path, parents in db.execute('SELECT path,parents FROM bindings').fetchall():
+            folders = [folder[-2:] for folder in json.loads(parents)]
+            db.execute('UPDATE bindings SET parents=? WHERE path=?', (json.dumps(folders), path))
+        # The earlier table carries a constraint on the column, so the rows move to a new table.
+        db.execute('ALTER TABLE runs RENAME TO earlier_runs')
+        db.execute(_RUNS_TABLE)
+        db.execute('INSERT INTO runs SELECT path,kind,component,inode,birth,created,finished,outcome,hold_minutes '
+                   'FROM earlier_runs')
+        db.execute('DROP TABLE earlier_runs')
+        db.execute('DROP TABLE IF EXISTS roots')
 
 
 def mark_activity(db: sqlite3.Connection) -> None:
@@ -145,9 +172,9 @@ def runs(db: sqlite3.Connection, path: Path | None = None) -> list[Run]:
     bound = db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='bindings'").fetchone()
     fields = 'b.parents,b.evidence,b.digest' if bound else 'NULL,NULL,NULL'
     join = ' LEFT JOIN bindings b ON b.path=r.path' if bound else ''
-    rows = db.execute('SELECT r.path,kind,component,device,inode,birth,created,finished,outcome,hold_minutes,'
+    rows = db.execute('SELECT r.path,kind,component,inode,birth,created,finished,outcome,hold_minutes,'
                       + fields + ' FROM runs r' + join + (' WHERE r.path=?' if path else ''), (str(path),) if path else ())
-    return [Run(Path(p), k, c, None if d is None else (d, i, b), *rest) for p, k, c, d, i, b, *rest in rows]
+    return [Run(Path(p), k, c, None if i is None else (i, b), *rest) for p, k, c, i, b, *rest in rows]
 
 
 def snapshot(home: Path) -> tuple[list[Run], float]:
@@ -156,9 +183,9 @@ def snapshot(home: Path) -> tuple[list[Run], float]:
 
 
 def _insert(db: sqlite3.Connection, run: Run) -> None:
-    db.execute('INSERT INTO runs (path,kind,component,device,inode,birth,created,finished,outcome,hold_minutes) '
-               'VALUES (?,?,?,?,?,?,?,?,?,?)', (str(run.path), run.kind, run.component, *(run.identity or (None,) * 3),
-                                                run.created, run.finished, run.outcome, run.hold_minutes))
+    db.execute('INSERT INTO runs (path,kind,component,inode,birth,created,finished,outcome,hold_minutes) '
+               'VALUES (?,?,?,?,?,?,?,?,?)', (str(run.path), run.kind, run.component, *(run.identity or (None, None)),
+                                              run.created, run.finished, run.outcome, run.hold_minutes))
     db.execute('INSERT INTO bindings VALUES (?,?,?,?)', (str(run.path), run.parents, run.evidence, run.digest))
 
 
@@ -212,7 +239,7 @@ def allocate(home: Path, component: str) -> Path:
     with database(home) as db:
         if run.parents != _parents(home, path) or info.st_dev != root.stat().st_dev:
             raise ValueError('Workspace root changed during allocation.')
-        if db.execute('UPDATE runs SET device=?,inode=?,birth=? WHERE path=? AND created=? AND device IS NULL',
+        if db.execute('UPDATE runs SET inode=?,birth=? WHERE path=? AND created=? AND inode IS NULL',
                       (*identity(info), str(path), run.created)).rowcount != 1:
             raise ValueError('Workspace registration changed during allocation.')
     return path
@@ -286,15 +313,15 @@ def legacy_snapshot(home: Path) -> tuple[list[Run], float]:
             return found, 0
         activity = db.execute('SELECT MAX(moment) FROM (SELECT touched AS moment FROM activity UNION ALL '
                               'SELECT MAX(captured) FROM pending UNION ALL SELECT MAX(finished) FROM outputs)').fetchone()[0] or 0
-        for name, dev, ino, birth, finished, minutes in db.execute(
-                'SELECT path,device,inode,birth,finished,minutes FROM outputs'):
+        for name, ino, birth, finished, minutes in db.execute(
+                'SELECT path,inode,birth,finished,minutes FROM outputs'):
             if not isinstance(name, str) or not _legacy_path(home, path := Path(name)):
                 continue
             if (not isinstance(minutes, int) or not 5 <= minutes <= MAX_HOLD_MINUTES
                     or not isinstance(finished, (int, float)) or not math.isfinite(finished)):
                 continue
             try:
-                run = Run(path, FORESTER, path.parent.name, (dev, ino, birth), birth / 1e9, finished, 'unarchived',
+                run = Run(path, FORESTER, path.parent.name, (ino, birth), birth / 1e9, finished, 'unarchived',
                           minutes, _parents(home, path))
                 verify(home, run)
             except (OSError, TypeError, ValueError):
