@@ -136,8 +136,9 @@ def verify_authorization(folder: int, commitment: str, release: str) -> dict[str
     return checked(value, release)
 
 
-def writer_version(lease: Lease, component: str, build: str, payload: Path) -> int:
-    """Check the exact successor Build and payload under its active admission lease."""
+def writer_version(lease: Lease, component: str) -> int:
+    """Return the format version this writer role starts with, under its active admission lease. Any installed
+    Build of the role may write. The caller compares the version with the format its own code writes."""
     try:
         lease.require()
         commitment, release = lease.state.exchange_authorization, lease.state.release
@@ -146,17 +147,14 @@ def writer_version(lease: Lease, component: str, build: str, payload: Path) -> i
         with directory(lease.runtime) as folder:
             value = verify_authorization(folder, commitment, release)
         if component == "arbol":
-            role, version = value["backend"], value["backend"]["writeNote"]
+            version = value["backend"]["writeNote"]
         elif component in ("arbol-trunk/steady", "arbol-trunk/trivial"):
-            role = value["trunks"][component.removeprefix("arbol-trunk/")]
-            version = role["start"]
+            version = value["trunks"][component.removeprefix("arbol-trunk/")]["start"]
         else:
             raise ValueError("Unknown writer role.")
-        if role["build"] != build or payload_digest(payload) != role["payloadSha256"]:
-            raise ValueError("Writer Build or payload differs from authorization.")
         if type(version) is not int:
             raise ValueError("Invalid writer version.")
         lease.require()
         return version
     except (OSError, ValueError, TypeError, KeyError, RecursionError):
-        raise AdmissionRefusal("maintenance", "The Exchange authorization or selected payload could not be verified.") from None
+        raise AdmissionRefusal("maintenance", "The Exchange authorization could not be verified.") from None

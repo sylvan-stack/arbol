@@ -11,6 +11,7 @@ private struct RestrictionGroup: Identifiable {
         case sessionEnd = "SessionEnd"
         case preCommit = "pre-commit"
         case prePush = "pre-push"
+        case commitMsg = "commit-msg"
     }
 
     struct Rule: Identifiable {
@@ -30,7 +31,15 @@ private struct RestrictionGroup: Identifiable {
     static let temporaryOutline = Rule(id: "arbol_builds__temporary_outline", label: "Show temporary Build outline",
                                        detail: "Outlines preview and candidate windows in orange.",
                                        fallback: { true })
-    static let builds = Self(id: "arbol_builds", label: "Builds", rules: [temporaryOutline])
+    static let builds = Self(id: "arbol_builds", label: "Builds", rules: [
+        temporaryOutline,
+        .init(id: "arbol_builds__limit_promotion_tests", label: "Keep stable promotion test-free by default",
+              detail: "Sets the default for arbol-builds promote. Off selects the candidate’s unit tests.",
+              fallback: { true }),
+        .init(id: "arbol_builds__require_stable_install_paths", label: "Require stable installation locations",
+              detail: "Requires physical destinations in arbol-builds release and promote. Off allows supported aliases within the same managed area.",
+              fallback: { true })
+    ])
 
     private static let oldCueCards = "agent_policy__cue_cards"
     private static let oldNativeLaunches = "agent_policy__native_launches"
@@ -112,40 +121,108 @@ private struct RestrictionGroup: Identifiable {
         .init(id: "agent_policy__forester__require_matching_requirement_origin", label: "Require a matching requirement Origin",
               detail: "Requires an Origin that resolves to a requirement named by the plan step. Off accepts a Step Intention without one.",
               fallback: { true }),
+        .init(id: "agent_policy__forester__require_active_saga_arc", label: "Require an active Saga and Arc",
+              detail: "Checks Saga and Arc start conditions in forester beat take and forester beat next.", fallback: { true }),
+        .init(id: "agent_policy__forester__enforce_beat_prerequisites", label: "Respect Beat order and prerequisites",
+              detail: "Requires finished prerequisites when forester beat take or forester beat next selects a Beat.", fallback: { true }),
+        .init(id: "agent_policy__forester__prevent_duplicate_beat_work", label: "Prevent duplicate work on a Beat",
+              detail: "Checks shared ownership in forester beat take and forester beat next. The owning chat can resume.", fallback: { true }),
+        .init(id: "agent_policy__forester__reserve_saga_closure", label: "Reserve Saga closure for the owner",
+              detail: "Makes forester refresh-status stop at Ready to Close once the Saga’s Arcs are Done.", fallback: { true }),
+        .init(id: "agent_policy__forester__continue_unfinished_work", label: "Continue unfinished work in opted-in chats",
+              detail: "Requests continuation after a qualifying unfinished reply in an opted-in chat. Applies at native Stop and after Pi settles.", fallback: { true }, hooks: [.stop]),
+        .init(id: "agent_policy__forester__clarify_unresolved_blocker", label: "Clarify an unresolved blocker",
+              detail: "Asks about an unclear blocker in an opted-in chat. Applies at native Stop and after Pi settles.", fallback: { true }, hooks: [.stop]),
         .init(id: "agent_policy__forester__show_build_output_reminder", label: "Show build output reminder",
               detail: "Reminds the agent once per session where to put temporary builds and when they are cleaned up.",
+              fallback: { true }, hooks: [.preToolUse]),
+        .init(id: "agent_policy__forester__confine_build_outputs", label: "Confine temporary output to the allocated workspace",
+              detail: "Limits writes within the temporary Build root to the allocated run in forester builds run.",
+              fallback: { true }),
+        .init(id: "agent_policy__forester__protect_installed_builds", label: "Protect installed registries during temporary Builds",
+              detail: "Blocks writes to the installed Arbol and Mycel Build registries in forester builds run.",
+              fallback: { true })
+    ])
+
+    private static let actionChecksKey = "agent_policy__system_instructions"
+    // No prompt carries these rules. Forester checks the action each one concerns (FOR-D151).
+    static let actionChecks = Self(id: actionChecksKey, label: "Action Checks", rules: [
+        .init(id: actionChecksKey + "__require_delegation_request", label: "Require authorization to delegate",
+              detail: "Refuses the first sub-agent start of a chat when the owner’s recent prompts do not ask for delegation.",
+              fallback: { true }, hooks: [.preToolUse]),
+        .init(id: actionChecksKey + "__require_reported_test_bug", label: "Require an owner-reported bug for retained tests",
+              detail: "At the first write to test source in a chat, answers that a retained regression test needs a bug the owner reported.",
+              fallback: { true }, hooks: [.preToolUse]),
+        .init(id: actionChecksKey + "__limit_unit_diagnostics", label: "Limit diagnostics to focused temporary unit tests",
+              detail: "At the first write to test source in a chat, answers that diagnostic unit tests stay focused and temporary.",
+              fallback: { true }, hooks: [.preToolUse]),
+        .init(id: actionChecksKey + "__exclude_integration_and_mocks", label: "Exclude integration tests and mocks",
+              detail: "At the first write to test source in a chat, answers that integration tests and mocks stay outside implementation Beats.",
+              fallback: { true }, hooks: [.preToolUse]),
+        .init(id: actionChecksKey + "__require_verification_scope", label: "Require scope for behavioral verification",
+              detail: "Refuses the first test run of a chat outside the top tier when the owner’s recent prompts do not ask for tests.",
+              fallback: { true }, hooks: [.preToolUse]),
+        .init(id: actionChecksKey + "__require_mid_tier_scope", label: "Require scope for mid-tier tests",
+              detail: "Refuses the first mid-tier test run of a chat when the owner’s recent prompts do not name that tier.",
+              fallback: { true }, hooks: [.preToolUse]),
+        .init(id: actionChecksKey + "__require_ingest_approval", label: "Require ingest authorization",
+              detail: "Refuses the first mycel ingest of a chat when the owner’s recent prompts do not ask for an ingest.",
+              fallback: { true }, hooks: [.preToolUse]),
+        .init(id: actionChecksKey + "__require_embedding_approval", label: "Require embedding authorization",
+              detail: "Refuses the first mycel embed or ingest --embed of a chat when the owner’s recent prompts do not ask for embedding.",
+              fallback: { true }, hooks: [.preToolUse]),
+        .init(id: actionChecksKey + "__require_pin_evidence", label: "Require evidence for provenance pin changes",
+              detail: "Refuses the first mycel confirm or mycel justify of a chat and asks for recorded conformance evidence.",
+              fallback: { true }, hooks: [.preToolUse]),
+        .init(id: actionChecksKey + "__record_long_job_owner", label: "Record long jobs with their owner",
+              detail: "Reports a shell command that ran past five minutes without bgjob once it ends.",
+              fallback: { true }, hooks: [.postToolUse]),
+        .init(id: actionChecksKey + "__limit_jobs_to_one_repo", label: "Limit Mycel jobs to one repository",
+              detail: "Refuses mycel ingest and mycel embed with --all, without --repo, or with several repositories.",
+              fallback: { true }, hooks: [.preToolUse]),
+        .init(id: actionChecksKey + "__sync_design_system", label: "Synchronize Arbol UI changes",
+              detail: "Refuses the first commit of a chat that changes UI sources in a repository whose AGENTS.md names arbol-design-system.",
+              fallback: { true }, hooks: [.preToolUse]),
+        .init(id: actionChecksKey + "__check_publication_privacy", label: "Check privacy before publication",
+              detail: "Refuses a git push once when its unpublished commits hold credential patterns or files that usually hold secrets.",
+              fallback: { true }, hooks: [.preToolUse]),
+        .init(id: actionChecksKey + "__queue_pr_findings", label: "Queue PR findings for human posting",
+              detail: "Refuses the first pull request review or comment of a chat when the owner’s recent prompts do not ask to post it.",
+              fallback: { true }, hooks: [.preToolUse])
+    ])
+    // The instruction switches FOR-D151 removed. Saved values of them stay out of the list of other flags.
+    private static let removedInstructions = [
+        "require_validation_summary", "state_assumptions", "require_dependency_approval", "limit_edit_scope",
+        "require_fix_evidence", "cite_sources_for_findings", "require_migration_rollback",
+        "require_specified_behavior", "check_owner_goal_conflicts", "limit_delivery_scope", "separate_extra_work",
+        "require_rerun_approval", "require_applicable_runbooks", "require_prescribed_tool", "require_workflow_opt_in",
+        "require_corpus_placement", "exclude_runtime_output", "require_valid_source_refs", "split_long_jobs",
+        "redact_production_logs", "pause_at_application_review",
+    ].map { actionChecksKey + "__" + $0 }
+
+    private static let gitIdentityKey = "agent_policy__git_identity"
+    static let gitIdentity = Self(id: gitIdentityKey, label: "Git identity", rules: [
+        .init(id: gitIdentityKey + "__require_owner_identity", label: "Require the configured Git identity",
+              detail: "Refuses a commit whose author or committer differs from the configured Git identity.",
+              fallback: { true }, hooks: [.preToolUse, .commitMsg]),
+        .init(id: gitIdentityKey + "__disallow_commit_attribution", label: "Exclude agent credit from commits",
+              detail: "Refuses a commit message or trailer that credits an agent or a tool.",
+              fallback: { true }, hooks: [.preToolUse, .commitMsg]),
+        .init(id: gitIdentityKey + "__disallow_pr_attribution", label: "Exclude agent credit from pull requests",
+              detail: "Refuses a pull request title or description with agent credit or a session link.",
+              fallback: { true }, hooks: [.preToolUse]),
+        .init(id: gitIdentityKey + "__require_history_rewrite_request", label: "Require a request for identity rewrites",
+              detail: "Refuses the first command of a chat that rewrites identity or attribution in existing history.",
               fallback: { true }, hooks: [.preToolUse])
     ])
 
-    private static let systemInstructionsKey = "agent_policy__system_instructions"
-    static let systemInstructions = Self(id: systemInstructionsKey, label: "System Instructions", rules: [
-        .init(id: systemInstructionsKey + "__require_validation_summary", label: "Require a validation summary",
-              detail: "Asks Steady agents to report checks and results after changing code.",
-              fallback: { false }),
-        .init(id: systemInstructionsKey + "__state_assumptions", label: "Require consequential assumptions to be stated",
-              detail: "Asks Steady agents to state consequential assumptions in their final response.",
-              fallback: { false }),
-        .init(id: systemInstructionsKey + "__require_dependency_approval", label: "Require approval for new dependencies",
-              detail: "Requires owner approval before Steady agents add a runtime dependency.",
-              fallback: { false }),
-        .init(id: systemInstructionsKey + "__limit_edit_scope", label: "Limit edits to the requested scope",
-              detail: "Keeps unrelated cleanup, refactoring, and formatting out of the change.", fallback: { false }),
-        .init(id: systemInstructionsKey + "__require_fix_evidence", label: "Require evidence before declaring a fix",
-              detail: "Asks for evidence from the affected entry point before calling a bug fixed.", fallback: { false }),
-        .init(id: systemInstructionsKey + "__cite_sources_for_findings", label: "Cite sources for findings",
-              detail: "Asks for file and line references or document sections in research and reviews.", fallback: { false }),
-        .init(id: systemInstructionsKey + "__require_migration_rollback", label: "Require a rollback plan for migrations",
-              detail: "Asks Steady agents to explain recovery before applying a schema or data migration.",
-              fallback: { false })
-    ])
-
-    static let all = [forester, systemInstructions, builds]
+    static let all = [forester, actionChecks, gitIdentity, builds]
     static let keys: Set<String> = {
         let current = all.flatMap { group in [group.id, group.modeKey] + group.rules.map(\.id) }
         let previous = [oldCueCards, oldNativeLaunches, oldEditing].flatMap { key in
             [key, key + "__group_override", key + "__last_position"]
         }
-        return Set(current + previous + retired)
+        return Set(current + previous + retired + removedInstructions)
     }()
 
     private static var cueSettingsFolder: URL {
@@ -307,6 +384,15 @@ final class Editor: ObservableObject {
         _ = edit { $0[flag.id]?["enabled"] = enabled }
     }
 
+    /// Saves one value for several flags in a single profile update. Group overrides keep their mode.
+    func set(keys: [String], enabled: Bool) {
+        _ = edit { values in
+            for key in keys {
+                values[key, default: [:]]["enabled"] = enabled
+            }
+        }
+    }
+
     func remove(_ flag: Flag) {
         _ = edit { $0.removeValue(forKey: flag.id) }
     }
@@ -347,18 +433,20 @@ final class Editor: ObservableObject {
             }
         }
     }
-
 }
 
 struct FlagWindow: View {
     static let preferredWidth: CGFloat = 520
     private static let titleHeight: CGFloat = 40
+    private static let selectionBarHeight: CGFloat = 49
 
     @ObservedObject var editor: Editor
     let isTemporary: Bool
     @State private var removing: Flag?
     @State private var hoveredFlag: String?
     @State private var rowsHeight: CGFloat = 0
+    @State private var selecting = false
+    @State private var selected: Set<String> = []
 
     var body: some View {
         VStack(spacing: 0) {
@@ -376,10 +464,8 @@ struct FlagWindow: View {
                         }
                     }
                     relayRows
-                    if let snapshot = editor.snapshot {
-                        ForEach(snapshot.flags.filter { !RestrictionGroup.keys.contains($0.id) }) { flag in
-                            additionalFlagRow(flag)
-                        }
+                    ForEach(additionalFlags) { flag in
+                        additionalFlagRow(flag)
                     }
                 }
                 .padding(.horizontal, 20)
@@ -387,13 +473,18 @@ struct FlagWindow: View {
                 .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { rowsHeight = $0 }
             }
             .scrollBounceBehavior(.basedOnSize)
+
+            if selecting {
+                selectionBar
+            }
         }
         .frame(minWidth: 350, minHeight: 145)
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             editor.refreshRelay()
         }
         .background(FlagWindowSizing(preferredSize: NSSize(
-            width: Self.preferredWidth, height: max(180, Self.titleHeight + rowsHeight)
+            width: Self.preferredWidth,
+            height: max(180, Self.titleHeight + rowsHeight + (selecting ? Self.selectionBarHeight : 0))
         )))
         .overlay {
             if isTemporary && editor.temporaryOutlineEnabled {
@@ -447,6 +538,66 @@ struct FlagWindow: View {
             } message: { flag in Text("Remove ‘\(flag.id)’ and its attributes from this profile?") }
     }
 
+    private var additionalFlags: [Flag] {
+        editor.snapshot?.flags.filter { !RestrictionGroup.keys.contains($0.id) } ?? []
+    }
+
+    /// Selected flag codes in display order. Codes that left the profile are skipped.
+    private var selectedKeys: [String] {
+        guard editor.snapshot != nil else { return [] }
+        let displayed = RestrictionGroup.all.flatMap { $0.rules.map(\.id) } + additionalFlags.map(\.id)
+        return displayed.filter(selected.contains)
+    }
+
+    private func selection(of key: String) -> Binding<Bool> {
+        Binding {
+            selected.contains(key)
+        } set: { isSelected in
+            if isSelected {
+                selected.insert(key)
+            } else {
+                selected.remove(key)
+            }
+        }
+    }
+
+    /// Turns selection mode on, then selects the flag, or clears it when it is already selected.
+    private func toggleSelection(_ key: String) {
+        selecting = true
+        if selected.contains(key) {
+            selected.remove(key)
+        } else {
+            selected.insert(key)
+        }
+    }
+
+    private var selectionBar: some View {
+        VStack(spacing: 0) {
+            Divider()
+            HStack {
+                Button("Cancel") {
+                    selecting = false
+                    selected = []
+                }
+                .keyboardShortcut(.cancelAction)
+                Spacer()
+                Group {
+                    Button("Copy Codes") {
+                        NSPasteboard.general.clearContents()
+                        NSPasteboard.general.setString(selectedKeys.joined(separator: ","), forType: .string)
+                    }
+                    .help("Copies the selected flag codes, separated by commas.")
+                    Button("Disable Selected") { editor.set(keys: selectedKeys, enabled: false) }
+                    Button("Enable Selected") { editor.set(keys: selectedKeys, enabled: true) }
+                }
+                .disabled(selectedKeys.isEmpty)
+            }
+            .padding(.horizontal, 20)
+            .frame(maxHeight: .infinity)
+        }
+        .frame(height: Self.selectionBarHeight)
+    }
+
     private func groupRows(_ group: RestrictionGroup) -> some View {
         let selection = editor.mode(for: group)
         let dimmed = selection.wrappedValue == .off
@@ -480,7 +631,7 @@ struct FlagWindow: View {
                 .frame(minHeight: 34)
                 .accessibilityAddTraits(.isHeader)
             flagRow("Relay Forester Feed", key: DeckTalkRelay.label, isOn: editor.relaySetting,
-                    detail: editor.relayDetail)
+                    detail: editor.relayDetail, selectable: false)
                 .disabled(!editor.relayEditable)
                 .padding(.leading, 17)
         }
@@ -496,35 +647,47 @@ struct FlagWindow: View {
     }
 
     private func flagRow(_ title: String, key: String, isOn: Binding<Bool>, detail: String? = nil,
-                         hooks: [RestrictionGroup.Hook] = []) -> some View {
+                         hooks: [RestrictionGroup.Hook] = [], selectable: Bool = true) -> some View {
         let hookNames = hooks.map(\.rawValue).joined(separator: " · ")
-        return Toggle(isOn: isOn) {
-            VStack(alignment: .leading, spacing: 3) {
-                Text(title)
-                if let detail {
-                    Text(detail).font(.caption).foregroundStyle(.secondary).accessibilityHidden(true)
-                }
-                if !hooks.isEmpty {
-                    Text(hookNames).font(.system(.caption2, design: .monospaced)).foregroundStyle(.secondary)
-                        .accessibilityHidden(true)
-                }
+        return HStack(spacing: 8) {
+            if selecting && selectable {
+                Toggle(isOn: selection(of: key)) { Text(title) }
+                    .toggleStyle(.checkbox)
+                    .labelsHidden()
             }
-            .fixedSize(horizontal: false, vertical: true)
-            .padding(.vertical, detail == nil ? 0 : 5)
+            Toggle(isOn: isOn) {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(title)
+                    if let detail {
+                        Text(detail).font(.caption).foregroundStyle(.secondary).accessibilityHidden(true)
+                    }
+                    if !hooks.isEmpty {
+                        Text(hookNames).font(.system(.caption2, design: .monospaced)).foregroundStyle(.secondary)
+                            .accessibilityHidden(true)
+                    }
+                }
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.vertical, detail == nil ? 0 : 5)
+            }
+                .toggleStyle(FlagToggleStyle(commandClick: selectable ? { toggleSelection(key) } : nil))
+                .frame(minHeight: 34)
+                .contentShape(Rectangle())
+                .onHover { inside in
+                    if inside { hoveredFlag = key }
+                    else if hoveredFlag == key { hoveredFlag = nil }
+                }
+                .anchorPreference(key: HoveredFlagBounds.self, value: .bounds) {
+                    hoveredFlag == key ? $0 : nil
+                }
+                .accessibilityLabel(title)
+                .accessibilityHint([detail, hooks.isEmpty ? nil : "Forester hooks: \(hookNames).", key]
+                    .compactMap { $0 }.joined(separator: " "))
+                .accessibilityActions {
+                    if selectable {
+                        Button(selected.contains(key) ? "Deselect" : "Select") { toggleSelection(key) }
+                    }
+                }
         }
-            .toggleStyle(FlagToggleStyle())
-            .frame(minHeight: 34)
-            .contentShape(Rectangle())
-            .onHover { inside in
-                if inside { hoveredFlag = key }
-                else if hoveredFlag == key { hoveredFlag = nil }
-            }
-            .anchorPreference(key: HoveredFlagBounds.self, value: .bounds) {
-                hoveredFlag == key ? $0 : nil
-            }
-            .accessibilityLabel(title)
-            .accessibilityHint([detail, hooks.isEmpty ? nil : "Forester hooks: \(hookNames).", key]
-                .compactMap { $0 }.joined(separator: " "))
     }
 
     private func flagKey(_ key: String, above row: CGRect, in size: CGSize) -> some View {
@@ -565,8 +728,17 @@ private struct HoveredFlagBounds: PreferenceKey {
 }
 
 private struct FlagToggleStyle: ToggleStyle {
+    /// Runs instead of the switch toggle when the row is clicked with Command held.
+    let commandClick: (() -> Void)?
+
     func makeBody(configuration: Configuration) -> some View {
-        Button { configuration.isOn.toggle() } label: {
+        Button {
+            if let commandClick, NSEvent.modifierFlags.contains(.command) {
+                commandClick()
+            } else {
+                configuration.isOn.toggle()
+            }
+        } label: {
             FlagSwitchRow(isOn: configuration.isOn, label: configuration.label)
         }
         .buttonStyle(.plain)

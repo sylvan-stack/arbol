@@ -20,6 +20,7 @@ from .promotion import (
     BROWSER,
     check_candidate,
     check_installed_compatibility,
+    check_stable_install_paths,
     install_app,
     install_browser,
     install_tools,
@@ -126,6 +127,7 @@ def release(component: str, values: dict[str, str]) -> dict:
     if component not in {*LEGACY_UNITS, BROWSER}:
         raise ValueError('This component has no immutable release recipe.')
     home = Path.home()
+    check_stable_install_paths(home, component)
     directory = prepare_private(build_registry(home) / component, home)
     if directory.resolve(strict=True) != directory or directory.stat().st_uid != os.getuid():
         raise ValueError('The release registry must be a physical owner directory.')
@@ -265,6 +267,7 @@ def _release(home: Path, component: str, values: dict[str, str]) -> dict:
         record, _, _ = check_candidate(folder)
         if record['source']['commit'] != commit:
             raise ValueError('The packaged source changed.')
+        check_stable_install_paths(home, component)
         observed: list[tuple[str, str]] = []
         outcome: dict = {'selectionState': 'selected'}
         if component not in DRIVERS:
