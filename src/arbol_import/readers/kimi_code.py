@@ -911,7 +911,7 @@ def _project(
         yield replace(turn.project(cwd, counted_main), items=items, subagents=subagents)
 
 
-# Tracked Forester and Arbol evidence gives counts but no exact Kimi installation probe prompts (IMP-D28).
+# Tracked Arbol evidence gives counts but no exact Kimi installation probe prompts (IMP-D28).
 _PROBE_PROMPTS: frozenset[str] = frozenset()
 
 

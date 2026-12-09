@@ -5,7 +5,6 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
-import importlib.util
 import json
 import os
 import re
@@ -293,7 +292,7 @@ c33 = Scenario("C33", "Run input and active records",
 
 
 # --- C44 -------------------------------------------------------------------------------------------------
-# Admitted under SYL-399: a wrong or inherited chat identity at tool launch would let a Forester booking name the
+# Admitted under SYL-399: a wrong or inherited chat identity at tool launch would attribute a tool's work to the
 # wrong Arbol chat. Only a real Driver launch shows the environment it assembles; archived C8/C40 stay archived.
 
 UNRELATED = "SYL_C44_UNRELATED"
@@ -349,13 +348,6 @@ async def run_c44(home: ScenarioHome) -> None:
         "exec ", 'if [ -z "${CLAUDE_CONFIG_DIR:-}" ]; then export CLAUDE_CONFIG_DIR="$HOME/.claude"; fi\nexec ', 1))
     home.id = "C14"
     await home.part("plain")
-    helper_path = Path(__file__).resolve().parents[2] / "tests/mid/archived/conformance/scenarios/arbol_chat_forester.py"
-    spec = importlib.util.spec_from_file_location("arbol_chat_forester", helper_path)
-    check("Forester probe module", spec is not None and spec.loader is not None, "loadable probe", str(helper_path))
-    assert spec is not None and spec.loader is not None
-    helper = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(helper)
-    probe = helper.ForesterProbe(home)
     chat = str(uuid.uuid4())
     reply, records = await identity_run(home, JSObject(base, arbolChat=True, chatSessionId=chat))
     first = stream(reply)
@@ -411,7 +403,6 @@ async def run_c44(home: ScenarioHome) -> None:
         equal(f"{label} refusal", prop(refused[0]["error"], "code"), "invalid_input")
         equal(f"{label} starts no tool", len(records), 0)
 
-    probe.verify(chat)
     destination = os.environ.get("ASD14_EVIDENCE_DIR")
     if destination:
         target = Path(destination)
@@ -425,10 +416,9 @@ def array_of(value: Any) -> list[Any]:
     return list(value)
 
 
-c44 = Scenario("C44", "Chat UUID, native continuity and Forester ownership",
+c44 = Scenario("C44", "Chat UUID and native continuity",
                "validated UUID over stale inherited identity, Root absence, standalone isolation and prelaunch refusals; "
-               "same saved vendor conversation and UUID-owned booking across native sessions; exact legacy history "
-               "and guarded settlement with local Git publication",
+               "same saved vendor conversation across native sessions",
                ["ARC-4.7", "ARC-4.8", "DRV-2.37", "CLD-2.26", "CDX-2.22"], run_c44)
 
 

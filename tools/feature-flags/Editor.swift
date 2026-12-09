@@ -2,25 +2,11 @@ import AppKit
 import SwiftUI
 
 private struct RestrictionGroup: Identifiable {
-    enum Hook: String {
-        case all = "All Forester hooks"
-        case preToolUse = "PreToolUse"
-        case postToolUse = "PostToolUse"
-        case userPromptSubmit = "UserPromptSubmit"
-        case stop = "Stop"
-        case sessionEnd = "SessionEnd"
-        case preCommit = "pre-commit"
-        case prePush = "pre-push"
-        case commitMsg = "commit-msg"
-    }
-
     struct Rule: Identifiable {
         let id: String
         let label: String
         let detail: String
-        let fallback: () -> Bool
-        var previousGroupKeys: [String] = []
-        var hooks: [Hook] = []
+        let fallback: Bool
     }
 
     let id: String
@@ -30,231 +16,22 @@ private struct RestrictionGroup: Identifiable {
     var modeKey: String { id + "__group_override" }
     static let temporaryOutline = Rule(id: "arbol_builds__temporary_outline", label: "Show temporary Build outline",
                                        detail: "Outlines preview and candidate windows in orange.",
-                                       fallback: { true })
+                                       fallback: true)
     static let builds = Self(id: "arbol_builds", label: "Builds", rules: [
         temporaryOutline,
         .init(id: "arbol_builds__limit_promotion_tests", label: "Keep stable promotion test-free by default",
               detail: "Sets the default for arbol-builds promote. Off selects the candidate’s unit tests.",
-              fallback: { true }),
+              fallback: true),
         .init(id: "arbol_builds__require_stable_install_paths", label: "Require stable installation locations",
               detail: "Requires physical destinations in arbol-builds release and promote. Off allows supported aliases within the same managed area.",
-              fallback: { true })
+              fallback: true)
     ])
 
-    private static let oldCueCards = "agent_policy__cue_cards"
-    private static let oldNativeLaunches = "agent_policy__native_launches"
-    private static let oldEditing = "agent_policy__editing"
-    // Bookings and edit checks are deprecated (FOR-D149). Saved values of their switches stay out of the list of other flags.
-    private static let retired = [
-        oldEditing + "__require_intention",
-        "agent_policy__forester__require_edit_booking",
-        "agent_policy__forester__report_unbooked_shell_edits",
-        "agent_policy__forester__report_shell_edits_outside_intention",
-        "agent_policy__forester__send_shell_edit_reports",
-        "agent_policy__forester__interrupt_kimi_shell_reports",
-        "agent_policy__forester__require_booking_for_checkpoint_apply",
-    ]
-    static let forester = Self(id: "agent_policy__forester", label: "Forester", rules: [
-        .init(id: "agent_policy__forester__run", label: "Run Forester",
-              detail: "Runs automatic checks and prepares Cue Cards. Session and prompt tracking continue when paused.",
-              fallback: { true }, hooks: [.preToolUse, .postToolUse, .userPromptSubmit, .stop]),
-        .init(id: "agent_policy__forester__feed", label: "Publish Forester Feed",
-              detail: "Publishes new Feed posts. Ledger recording and existing posts stay available when paused.",
-              fallback: { true }, hooks: [.all]),
-        .init(id: oldNativeLaunches + "__require_app_request", label: "Require request to launch Arbol apps",
-              detail: "Requires an owner request before launching Elma, Seqoya, or Willo.",
-              fallback: { true }, previousGroupKeys: [oldNativeLaunches + "__group_override"], hooks: [.preToolUse]),
-        .init(id: oldNativeLaunches + "__require_browser_test_request", label: "Require request to run Browser native tests",
-              detail: "Requires an owner request before running a Browser native test or smoke check.",
-              fallback: { true }, previousGroupKeys: [oldNativeLaunches + "__group_override"], hooks: [.preToolUse]),
-        .init(id: oldCueCards + "__delivery", label: "Deliver Cue Cards",
-              detail: "Adds matching Cue Cards when a prompt is submitted.", fallback: deliveryDefault,
-              previousGroupKeys: [oldCueCards + "__group_override"], hooks: [.userPromptSubmit]),
-        .init(id: oldCueCards + "__stop_on_unread", label: "Require reading before finishing",
-              detail: "Pauses turn completion once when required Cue Card material is unread.", fallback: unreadStopDefault,
-              previousGroupKeys: [oldCueCards + "__group_override", oldCueCards], hooks: [.stop]),
-        .init(id: "agent_policy__forester__wait_for_kimi_read_receipts", label: "Wait for Kimi read receipts",
-              detail: "Waits up to half a second for late read receipts when Kimi checks for unread Cue Cards.",
-              fallback: { true }, hooks: [.stop]),
-        .init(id: "agent_policy__forester__require_cue_reading", label: "Require stale and overflow Cue Card reading",
-              detail: "Makes current source ranges and overflow files required reading. Off delivers them as optional references.",
-              fallback: { true }, hooks: [.userPromptSubmit, .stop]),
-        .init(id: "agent_policy__forester__require_unfinished_leaf_step", label: "Require an unfinished leaf step",
-              detail: "Checks the named plan step in forester intend and forester commit. Off accepts completed steps and steps with children.",
-              fallback: { true }),
-        .init(id: "agent_policy__forester__require_managed_commits", label: "Require Forester for managed commits",
-              detail: "Refuses direct git commit in Mycel-enabled code checkouts. Off lets Git commit there directly.",
-              fallback: { true }, hooks: [.preToolUse, .preCommit]),
-        .init(id: "agent_policy__forester__require_managed_pushes", label: "Require Forester for managed pushes",
-              detail: "Refuses direct git push from Mycel-enabled code checkouts. Off lets Git push from there directly.",
-              fallback: { true }, hooks: [.preToolUse, .prePush]),
-        .init(id: "agent_policy__forester__keep_shared_checkouts_on_main", label: "Keep shared checkouts on main",
-              detail: "Refuses creating or renaming branches in Sylvan Stack shared checkouts and corpora.",
-              fallback: { true }, hooks: [.preToolUse]),
-        .init(id: "agent_policy__forester__restrict_worktree_locations", label: "Restrict worktree locations",
-              detail: "Limits new worktrees to .claude/worktrees or a folder outside every checkout and corpus.",
-              fallback: { true }, hooks: [.preToolUse]),
-        .init(id: "agent_policy__forester__disallow_corpus_worktrees", label: "Disallow corpus worktrees",
-              detail: "Refuses git worktree add in a corpus.",
-              fallback: { true }, hooks: [.preToolUse]),
-        .init(id: "agent_policy__forester__protect_shared_branches", label: "Protect shared branches from linked worktrees",
-              detail: "Keeps linked worktrees from committing on, pushing to, or renaming main and the shared checkout branch.",
-              fallback: { true }, hooks: [.preToolUse, .preCommit, .prePush]),
-        .init(id: "agent_policy__forester__require_linked_tree_hooks", label: "Require Git hooks in linked worktrees",
-              detail: "Refuses --no-verify and a different hooks path in linked worktrees.",
-              fallback: { true }, hooks: [.preToolUse, .preCommit, .prePush]),
-        .init(id: "agent_policy__forester__restrict_linked_pushes_to_origin", label: "Restrict linked worktree pushes to origin",
-              detail: "Limits pushes from linked worktrees to origin at its configured address.",
-              fallback: { true }, hooks: [.preToolUse, .prePush]),
-        .init(id: "agent_policy__forester__require_clean_finished_release", label: "Require a clean territory for a finished release",
-              detail: "Refuses forester release --reason finished while the territory has uncommitted files. Off releases the booking and leaves those files in the checkout.",
-              fallback: { true }),
-        .init(id: "agent_policy__forester__checkpoint_stopped_releases", label: "Checkpoint and restore files on a stopped release",
-              detail: "Saves the uncommitted files of a booking released as stopped or by its session ending, then restores the checkout. Off leaves the files in place.",
-              fallback: { true }, hooks: [.sessionEnd]),
-        .init(id: "agent_policy__forester__require_registered_publication_route", label: "Require the registered checkout and default branch to publish",
-              detail: "Refuses a new forester commit plan made with other Mycel settings or on a branch that publishes elsewhere than the default branch. Off accepts both.",
-              fallback: { true }),
-        .init(id: "agent_policy__forester__require_beat_step_for_managed_code", label: "Require a Beat step for Mycel-enabled code",
-              detail: "Requires a Beat booking and a named plan step for an Intention on Mycel-enabled code. Off also accepts an Intention without a step.",
-              fallback: { true }),
-        .init(id: "agent_policy__forester__require_matching_requirement_origin", label: "Require a matching requirement Origin",
-              detail: "Requires an Origin that resolves to a requirement named by the plan step. Off accepts a Step Intention without one.",
-              fallback: { true }),
-        .init(id: "agent_policy__forester__require_active_saga_arc", label: "Require an active Saga and Arc",
-              detail: "Checks Saga and Arc start conditions in forester beat take and forester beat next.", fallback: { true }),
-        .init(id: "agent_policy__forester__enforce_beat_prerequisites", label: "Respect Beat order and prerequisites",
-              detail: "Requires finished prerequisites when forester beat take or forester beat next selects a Beat.", fallback: { true }),
-        .init(id: "agent_policy__forester__prevent_duplicate_beat_work", label: "Prevent duplicate work on a Beat",
-              detail: "Checks shared ownership in forester beat take and forester beat next. The owning chat can resume.", fallback: { true }),
-        .init(id: "agent_policy__forester__reserve_saga_closure", label: "Reserve Saga closure for the owner",
-              detail: "Makes forester refresh-status stop at Ready to Close once the Saga’s Arcs are Done.", fallback: { true }),
-        .init(id: "agent_policy__forester__continue_unfinished_work", label: "Continue unfinished work in opted-in chats",
-              detail: "Requests continuation after a qualifying unfinished reply in an opted-in chat. Applies at native Stop and after Pi settles.", fallback: { true }, hooks: [.stop]),
-        .init(id: "agent_policy__forester__clarify_unresolved_blocker", label: "Clarify an unresolved blocker",
-              detail: "Asks about an unclear blocker in an opted-in chat. Applies at native Stop and after Pi settles.", fallback: { true }, hooks: [.stop]),
-        .init(id: "agent_policy__forester__show_build_output_reminder", label: "Show build output reminder",
-              detail: "Reminds the agent once per session where to put temporary builds and when they are cleaned up.",
-              fallback: { true }, hooks: [.preToolUse]),
-        .init(id: "agent_policy__forester__confine_build_outputs", label: "Confine temporary output to the allocated workspace",
-              detail: "Limits writes within the temporary Build root to the allocated run in forester builds run.",
-              fallback: { true }),
-        .init(id: "agent_policy__forester__protect_installed_builds", label: "Protect installed registries during temporary Builds",
-              detail: "Blocks writes to the installed Arbol and Mycel Build registries in forester builds run.",
-              fallback: { true })
-    ])
+    static let all = [builds]
+    static let keys = Set(all.flatMap { group in [group.id, group.modeKey] + group.rules.map(\.id) })
 
-    private static let actionChecksKey = "agent_policy__system_instructions"
-    // No prompt carries these rules. Forester checks the action each one concerns (FOR-D151).
-    static let actionChecks = Self(id: actionChecksKey, label: "Action Checks", rules: [
-        .init(id: actionChecksKey + "__require_delegation_request", label: "Require authorization to delegate",
-              detail: "Refuses the first sub-agent start of a chat when the owner’s recent prompts do not ask for delegation.",
-              fallback: { true }, hooks: [.preToolUse]),
-        .init(id: actionChecksKey + "__require_reported_test_bug", label: "Require an owner-reported bug for retained tests",
-              detail: "At the first write to test source in a chat, answers that a retained regression test needs a bug the owner reported.",
-              fallback: { true }, hooks: [.preToolUse]),
-        .init(id: actionChecksKey + "__limit_unit_diagnostics", label: "Limit diagnostics to focused temporary unit tests",
-              detail: "At the first write to test source in a chat, answers that diagnostic unit tests stay focused and temporary.",
-              fallback: { true }, hooks: [.preToolUse]),
-        .init(id: actionChecksKey + "__exclude_integration_and_mocks", label: "Exclude integration tests and mocks",
-              detail: "At the first write to test source in a chat, answers that integration tests and mocks stay outside implementation Beats.",
-              fallback: { true }, hooks: [.preToolUse]),
-        .init(id: actionChecksKey + "__require_verification_scope", label: "Require scope for behavioral verification",
-              detail: "Refuses the first test run of a chat outside the top tier when the owner’s recent prompts do not ask for tests.",
-              fallback: { true }, hooks: [.preToolUse]),
-        .init(id: actionChecksKey + "__require_mid_tier_scope", label: "Require scope for mid-tier tests",
-              detail: "Refuses the first mid-tier test run of a chat when the owner’s recent prompts do not name that tier.",
-              fallback: { true }, hooks: [.preToolUse]),
-        .init(id: actionChecksKey + "__require_ingest_approval", label: "Require ingest authorization",
-              detail: "Refuses the first mycel ingest of a chat when the owner’s recent prompts do not ask for an ingest.",
-              fallback: { true }, hooks: [.preToolUse]),
-        .init(id: actionChecksKey + "__require_embedding_approval", label: "Require embedding authorization",
-              detail: "Refuses the first mycel embed or ingest --embed of a chat when the owner’s recent prompts do not ask for embedding.",
-              fallback: { true }, hooks: [.preToolUse]),
-        .init(id: actionChecksKey + "__require_pin_evidence", label: "Require evidence for provenance pin changes",
-              detail: "Refuses the first mycel confirm or mycel justify of a chat and asks for recorded conformance evidence.",
-              fallback: { true }, hooks: [.preToolUse]),
-        .init(id: actionChecksKey + "__record_long_job_owner", label: "Record long jobs with their owner",
-              detail: "Reports a shell command that ran past five minutes without bgjob once it ends.",
-              fallback: { true }, hooks: [.postToolUse]),
-        .init(id: actionChecksKey + "__limit_jobs_to_one_repo", label: "Limit Mycel jobs to one repository",
-              detail: "Refuses mycel ingest and mycel embed with --all, without --repo, or with several repositories.",
-              fallback: { true }, hooks: [.preToolUse]),
-        .init(id: actionChecksKey + "__sync_design_system", label: "Synchronize Arbol UI changes",
-              detail: "Refuses the first commit of a chat that changes UI sources in a repository whose AGENTS.md names arbol-design-system.",
-              fallback: { true }, hooks: [.preToolUse]),
-        .init(id: actionChecksKey + "__check_publication_privacy", label: "Check privacy before publication",
-              detail: "Refuses a git push once when its unpublished commits hold credential patterns or files that usually hold secrets.",
-              fallback: { true }, hooks: [.preToolUse]),
-        .init(id: actionChecksKey + "__queue_pr_findings", label: "Queue PR findings for human posting",
-              detail: "Refuses the first pull request review or comment of a chat when the owner’s recent prompts do not ask to post it.",
-              fallback: { true }, hooks: [.preToolUse])
-    ])
-    // The instruction switches FOR-D151 removed. Saved values of them stay out of the list of other flags.
-    private static let removedInstructions = [
-        "require_validation_summary", "state_assumptions", "require_dependency_approval", "limit_edit_scope",
-        "require_fix_evidence", "cite_sources_for_findings", "require_migration_rollback",
-        "require_specified_behavior", "check_owner_goal_conflicts", "limit_delivery_scope", "separate_extra_work",
-        "require_rerun_approval", "require_applicable_runbooks", "require_prescribed_tool", "require_workflow_opt_in",
-        "require_corpus_placement", "exclude_runtime_output", "require_valid_source_refs", "split_long_jobs",
-        "redact_production_logs", "pause_at_application_review",
-    ].map { actionChecksKey + "__" + $0 }
-
-    private static let gitIdentityKey = "agent_policy__git_identity"
-    static let gitIdentity = Self(id: gitIdentityKey, label: "Git identity", rules: [
-        .init(id: gitIdentityKey + "__require_owner_identity", label: "Require the configured Git identity",
-              detail: "Refuses a commit whose author or committer differs from the configured Git identity.",
-              fallback: { true }, hooks: [.preToolUse, .commitMsg]),
-        .init(id: gitIdentityKey + "__disallow_commit_attribution", label: "Exclude agent credit from commits",
-              detail: "Refuses a commit message or trailer that credits an agent or a tool.",
-              fallback: { true }, hooks: [.preToolUse, .commitMsg]),
-        .init(id: gitIdentityKey + "__disallow_pr_attribution", label: "Exclude agent credit from pull requests",
-              detail: "Refuses a pull request title or description with agent credit or a session link.",
-              fallback: { true }, hooks: [.preToolUse]),
-        .init(id: gitIdentityKey + "__require_history_rewrite_request", label: "Require a request for identity rewrites",
-              detail: "Refuses the first command of a chat that rewrites identity or attribution in existing history.",
-              fallback: { true }, hooks: [.preToolUse])
-    ])
-
-    static let all = [forester, actionChecks, gitIdentity, builds]
-    static let keys: Set<String> = {
-        let current = all.flatMap { group in [group.id, group.modeKey] + group.rules.map(\.id) }
-        let previous = [oldCueCards, oldNativeLaunches, oldEditing].flatMap { key in
-            [key, key + "__group_override", key + "__last_position"]
-        }
-        return Set(current + previous + retired + removedInstructions)
-    }()
-
-    private static var cueSettingsFolder: URL {
-        let root = ProcessInfo.processInfo.environment["FORESTER_ROOT"].flatMap { path in
-            path.isEmpty ? nil : URL(fileURLWithPath: path, isDirectory: true)
-        } ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Artifacts/forester")
-        return root.appendingPathComponent("cues", isDirectory: true)
-    }
-
-    private static func unreadStopDefault() -> Bool {
-        struct Setting: Decodable { let enabled: Bool }
-        let file = cueSettingsFolder.appendingPathComponent("unread-stop.json")
-        do {
-            return try JSONDecoder().decode(Setting.self, from: Data(contentsOf: file)).enabled
-        } catch let error as CocoaError where error.code == .fileReadNoSuchFile {
-            return true
-        } catch {
-            return false
-        }
-    }
-
-    private static func deliveryDefault() -> Bool {
-        struct Setting: Decodable { let mode: String }
-        let file = cueSettingsFolder.appendingPathComponent("mode.json")
-        do {
-            return try JSONDecoder().decode(Setting.self, from: Data(contentsOf: file)).mode == "on"
-        } catch let error as CocoaError where error.code == .fileReadNoSuchFile {
-            return true
-        } catch {
-            return false
-        }
-    }
+    /// Forester is retired. Saved values of its switches stay in the profile and out of the window.
+    static func isRetired(_ key: String) -> Bool { key.hasPrefix("agent_policy__") }
 }
 
 private enum GroupMode: String, CaseIterable {
@@ -283,13 +60,9 @@ private enum GroupMode: String, CaseIterable {
 final class Editor: ObservableObject {
     private let profile: Profile
     @Published private(set) var snapshot: Profile.Snapshot?
-    @Published private(set) var relayStatus: DeckTalkRelay.Status?
-    @Published private(set) var relayBusy = false
-    @Published private(set) var relayError: String?
     @Published var error: String?
     @Published var draft = ""
     @Published var adding = false
-    private var defaults: [String: Bool] = [:]
 
     init(_ profile: Profile) {
         self.profile = profile
@@ -297,56 +70,12 @@ final class Editor: ObservableObject {
     }
 
     func reload() {
-        defaults = Dictionary(uniqueKeysWithValues: RestrictionGroup.all.flatMap { group in
-            group.rules.map { ($0.id, $0.fallback()) }
-        })
         do {
             snapshot = try profile.read()
             error = nil
         } catch {
             snapshot = nil
             self.error = error.localizedDescription
-        }
-        refreshRelay()
-    }
-
-    var relayEditable: Bool { relayStatus != nil && !relayBusy }
-
-    var relayDetail: String {
-        let purpose = "Forwards Forester Feed posts to the Stream Deck."
-        let status = relayStatus?.detail
-            ?? (relayBusy ? "Checking macOS relay status…" : "Relay status unavailable.")
-        return [purpose, status, relayError].compactMap { $0 }.joined(separator: " ")
-    }
-
-    var relaySetting: Binding<Bool> {
-        Binding {
-            self.relayStatus?.loaded ?? false
-        } set: { enabled in
-            guard self.relayEditable else { return }
-            self.refreshRelay(setting: enabled)
-        }
-    }
-
-    func refreshRelay(setting: Bool? = nil) {
-        guard !relayBusy else { return }
-        relayBusy = true
-        relayError = nil
-        Task {
-            defer { relayBusy = false }
-            do {
-                relayStatus = try await Task.detached {
-                    if let setting { return try DeckTalkRelay.setEnabled(setting) }
-                    return try DeckTalkRelay.status()
-                }.value
-            } catch {
-                relayError = error.localizedDescription
-                if setting != nil {
-                    relayStatus = await Task.detached { try? DeckTalkRelay.status() }.value
-                } else {
-                    relayStatus = nil
-                }
-            }
         }
     }
 
@@ -356,6 +85,7 @@ final class Editor: ObservableObject {
             return "Start with a lowercase letter. Use up to 64 letters, digits, hyphens or underscores."
         }
         if RestrictionGroup.keys.contains(draft) { return "This key is managed in its restriction group." }
+        if RestrictionGroup.isRetired(draft) { return "Keys that start with agent_policy__ belong to retired switches." }
         if snapshot?.values[draft] != nil { return "This key already exists." }
         return nil
     }
@@ -398,10 +128,7 @@ final class Editor: ObservableObject {
     }
 
     private func enabled(_ rule: RestrictionGroup.Rule, values: Profile.Values) -> Bool {
-        for key in [rule.id] + rule.previousGroupKeys {
-            if let value = values[key]?["enabled"] as? Bool { return value }
-        }
-        return defaults[rule.id, default: false]
+        values[rule.id]?["enabled"] as? Bool ?? rule.fallback
     }
 
     var temporaryOutlineEnabled: Bool {
@@ -463,7 +190,6 @@ struct FlagWindow: View {
                             groupRows(group)
                         }
                     }
-                    relayRows
                     ForEach(additionalFlags) { flag in
                         additionalFlagRow(flag)
                     }
@@ -479,9 +205,6 @@ struct FlagWindow: View {
             }
         }
         .frame(minWidth: 350, minHeight: 145)
-        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
-            editor.refreshRelay()
-        }
         .background(FlagWindowSizing(preferredSize: NSSize(
             width: Self.preferredWidth,
             height: max(180, Self.titleHeight + rowsHeight + (selecting ? Self.selectionBarHeight : 0))
@@ -539,7 +262,9 @@ struct FlagWindow: View {
     }
 
     private var additionalFlags: [Flag] {
-        editor.snapshot?.flags.filter { !RestrictionGroup.keys.contains($0.id) } ?? []
+        editor.snapshot?.flags.filter {
+            !RestrictionGroup.keys.contains($0.id) && !RestrictionGroup.isRetired($0.id)
+        } ?? []
     }
 
     /// Selected flag codes in display order. Codes that left the profile are skipped.
@@ -617,23 +342,11 @@ struct FlagWindow: View {
             .frame(minHeight: 34)
 
             ForEach(group.rules) { rule in
-                flagRow(rule.label, key: rule.id, isOn: editor.setting(rule), detail: rule.detail, hooks: rule.hooks)
+                flagRow(rule.label, key: rule.id, isOn: editor.setting(rule), detail: rule.detail)
                     .saturation(dimmed ? 0 : 1)
                     .opacity(dimmed ? 0.55 : 1)
                     .padding(.leading, 17)
             }
-        }
-    }
-
-    private var relayRows: some View {
-        VStack(alignment: .leading, spacing: 3) {
-            Text("Deck Talk").fontWeight(.semibold)
-                .frame(minHeight: 34)
-                .accessibilityAddTraits(.isHeader)
-            flagRow("Relay Forester Feed", key: DeckTalkRelay.label, isOn: editor.relaySetting,
-                    detail: editor.relayDetail, selectable: false)
-                .disabled(!editor.relayEditable)
-                .padding(.leading, 17)
         }
     }
 
@@ -646,11 +359,9 @@ struct FlagWindow: View {
             .contextMenu { Button("Remove…") { removing = flag } }
     }
 
-    private func flagRow(_ title: String, key: String, isOn: Binding<Bool>, detail: String? = nil,
-                         hooks: [RestrictionGroup.Hook] = [], selectable: Bool = true) -> some View {
-        let hookNames = hooks.map(\.rawValue).joined(separator: " · ")
-        return HStack(spacing: 8) {
-            if selecting && selectable {
+    private func flagRow(_ title: String, key: String, isOn: Binding<Bool>, detail: String? = nil) -> some View {
+        HStack(spacing: 8) {
+            if selecting {
                 Toggle(isOn: selection(of: key)) { Text(title) }
                     .toggleStyle(.checkbox)
                     .labelsHidden()
@@ -661,15 +372,11 @@ struct FlagWindow: View {
                     if let detail {
                         Text(detail).font(.caption).foregroundStyle(.secondary).accessibilityHidden(true)
                     }
-                    if !hooks.isEmpty {
-                        Text(hookNames).font(.system(.caption2, design: .monospaced)).foregroundStyle(.secondary)
-                            .accessibilityHidden(true)
-                    }
                 }
                 .fixedSize(horizontal: false, vertical: true)
                 .padding(.vertical, detail == nil ? 0 : 5)
             }
-                .toggleStyle(FlagToggleStyle(commandClick: selectable ? { toggleSelection(key) } : nil))
+                .toggleStyle(FlagToggleStyle(commandClick: { toggleSelection(key) }))
                 .frame(minHeight: 34)
                 .contentShape(Rectangle())
                 .onHover { inside in
@@ -680,12 +387,9 @@ struct FlagWindow: View {
                     hoveredFlag == key ? $0 : nil
                 }
                 .accessibilityLabel(title)
-                .accessibilityHint([detail, hooks.isEmpty ? nil : "Forester hooks: \(hookNames).", key]
-                    .compactMap { $0 }.joined(separator: " "))
+                .accessibilityHint([detail, key].compactMap { $0 }.joined(separator: " "))
                 .accessibilityActions {
-                    if selectable {
-                        Button(selected.contains(key) ? "Deselect" : "Select") { toggleSelection(key) }
-                    }
+                    Button(selected.contains(key) ? "Deselect" : "Select") { toggleSelection(key) }
                 }
         }
     }
@@ -729,11 +433,11 @@ private struct HoveredFlagBounds: PreferenceKey {
 
 private struct FlagToggleStyle: ToggleStyle {
     /// Runs instead of the switch toggle when the row is clicked with Command held.
-    let commandClick: (() -> Void)?
+    let commandClick: () -> Void
 
     func makeBody(configuration: Configuration) -> some View {
         Button {
-            if let commandClick, NSEvent.modifierFlags.contains(.command) {
+            if NSEvent.modifierFlags.contains(.command) {
                 commandClick()
             } else {
                 configuration.isOn.toggle()
