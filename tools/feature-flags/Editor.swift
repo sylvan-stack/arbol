@@ -227,6 +227,21 @@ private struct RestrictionGroup: Identifiable {
               fallback: { true }),
         .init(id: systemInstructionsKey + "__limit_jobs_to_one_repo", label: "Limit Mycel jobs to one repository",
               detail: "Scopes each Mycel ingest or embedding invocation to one repository, regardless of duration.",
+              fallback: { true }),
+        .init(id: systemInstructionsKey + "__sync_design_system", label: "Synchronize Arbol UI changes",
+              detail: "Asks agents to update the Arbol design-system reference with observable UI changes.",
+              fallback: { true }),
+        .init(id: systemInstructionsKey + "__check_publication_privacy", label: "Check privacy before publication",
+              detail: "Asks agents to check material for credentials and private data before an authorized publication.",
+              fallback: { true }),
+        .init(id: systemInstructionsKey + "__redact_production_logs", label: "Redact production log reports",
+              detail: "Asks agents to redact guest and personal details from production log evidence in reports.",
+              fallback: { true }),
+        .init(id: systemInstructionsKey + "__queue_pr_findings", label: "Queue PR findings for human posting",
+              detail: "Keeps pull request findings in the review queue for the human reviewer to post.",
+              fallback: { true }),
+        .init(id: systemInstructionsKey + "__pause_at_application_review", label: "Stop at application review",
+              detail: "Stops job applications at the final review screen for the owner.",
               fallback: { true })
     ])
 
