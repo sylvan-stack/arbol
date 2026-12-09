@@ -29,7 +29,6 @@ COMMIT = re.compile(r"[0-9a-f]{40}")
 DIGEST = re.compile(r"[0-9a-f]{64}")
 LABEL = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9_.-]*")
 MUTABLE_BUILD_FILES = {"build.log", "last-start", ".use.lock"}
-SEALED_LAYOUT_2 = {"arbol", "arbol-claude-driver", "arbol-codex-driver"}
 
 
 class RecoveryError(ValueError):
@@ -285,25 +284,6 @@ def retain_signed_app(app: Path, destination: Path) -> str:
     if tree(destination) != before:
         raise RecoveryError("The retained App differs from the exact signed bundle.")
     return sha(canonical(before))
-
-
-def sealed_payload_evidence(payload: Path, component: str, build: str, commit: str, git_tree: str) -> dict[str, str]:
-    application = Path(__file__).resolve().parents[1]
-    source = application / "driver-payload/src"
-    if not source.is_dir():
-        source = application / "src"
-    sys.path.insert(0, str(source))
-    try:
-        verifier = import_module("arbol_builds.driver_payload")
-        verified = verifier.load(payload, component, build)
-    except (ImportError, OSError, ValueError) as error:
-        raise RecoveryError("The selected immutable package could not be verified.") from error
-    finally:
-        sys.path.pop(0)
-    descriptor = verified.descriptor
-    if descriptor["source"] != {"commit": commit, "tree": git_tree}:
-        raise RecoveryError("The immutable package differs from its committed Git tree.")
-    return {"descriptorSha256": str(verified.digest), "manifestSha256": str(descriptor["payloadManifestSha256"])}
 
 
 def retain_pinned_input(source: Path, destination: Path, expected: str) -> None:
@@ -572,13 +552,10 @@ def capture_build(
     sealed = folder / "driver-payload"
     git_tree = None
     native_consumer_parent = None
-    require_sealed = layout >= 2 and component in SEALED_LAYOUT_2 and not (
-        transition is not None and transition["role"] == "prior")
-    if os.path.lexists(sealed) or require_sealed:
+    if component != "arbol" and os.path.lexists(sealed):
+        # A Driver package keeps its files in this folder.
         git_tree = commit_id(git(checkout, "rev-parse", f"{commit}^{{tree}}").decode().strip())
-        evidence["sealedPayload"] = sealed_payload_evidence(sealed, component, build, commit, git_tree)
-        if component != "arbol":
-            payload = sealed
+        payload = sealed
     manifest_file = payload / "package-manifest.json"
     if manifest_file.is_file():
         manifest = document(manifest_file)

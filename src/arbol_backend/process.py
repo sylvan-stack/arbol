@@ -35,7 +35,7 @@ START_SECONDS = 12.0
 READY_MAX = 4096
 
 
-STANDALONE_DRIVERS = {"codex", "pi"}
+STANDALONE_DRIVERS = {"pi"}
 
 
 def standalone_driver_route(identity: Identity, driver: str) -> Path | None:
@@ -227,7 +227,6 @@ class Programs:
         identity = kind, key
         if identity in self.running:
             raise Refused("in_progress", "This command is still running.")
-        gated = False
         if program == "arbol-exchanges":
             arguments = [str(self.identity.package / "bin/arbol"), EXCHANGE_RUNTIME_COMMAND]
             if self.identity.fixture:
@@ -239,10 +238,6 @@ class Programs:
         else:
             standalone = standalone_driver_route(self.identity, program.removeprefix("arbol-").removesuffix("-driver"))
             arguments = [str(standalone or self.identity.bin_dir / program)]
-            # A gate launcher registers itself and the Driver's main process as cooperative writers (DRV-6.21)
-            # and takes signals with their default effect until that handoff is accepted. Ending it in between
-            # leaves custody unresolved and the Driver closed until recover-custody, so it is never signalled.
-            gated = standalone is None
         arguments += args
         env = {key: value for key, value in os.environ.items()
                if not key.startswith("PG") and key not in
@@ -267,7 +262,7 @@ class Programs:
                     stdout=output,
                     stderr=subprocess.DEVNULL,
                 ),
-                kind in ("list", "account") and not gated,
+                kind in ("list", "account"),
                 output,
             )
         except OSError as error:

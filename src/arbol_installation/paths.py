@@ -128,26 +128,9 @@ def proxy_apps_directory(home: Path | None = None) -> Path:
     return _account(home) / "Applications"
 
 
-def browser_launcher(home: Path | None = None) -> Path:
-    return launcher_directory(home) / "arbol-browser"
-
-
-def browser_support(home: Path | None = None) -> Path:
-    """The Browser's signed images, release receipts, selection and guards."""
-    return apps_directory(home) / "arbol-browser"
-
-
-def browser_mounts(home: Path | None = None) -> Path:
-    """Where the installed Browser images are mounted, one folder per Build."""
-    return browser_support(home) / ".mounted" / "arbol-browser"
-
-
 def standalone_driver_command(component: str, home: Path | None = None) -> Path:
-    """A standalone Driver's command: `arbol-codex-driver-standalone` for the whole standalone Codex Driver, and
-    `<component>-accounts` for the Pi account helper, since `bin/<component>` is the Driver gate. Their
-    Builds are in `tools/<component>/<build>/`."""
-    suffix = "-standalone" if component == "arbol-codex-driver" else "-accounts"
-    return launcher_directory(home) / (component + suffix)
+    """The Pi account helper's command, `<component>-accounts`. Its Builds are in `tools/<component>/<build>/`."""
+    return launcher_directory(home) / (component + "-accounts")
 
 
 def native_pi(home: Path | None = None) -> Path:
@@ -163,7 +146,7 @@ def database_settings(home: Path | None = None) -> Path:
     return installation_root(home) / "database.json"
 
 
-# The places retired on 1 December 2026 (ARC-D97), read only by scripts/relocate_installation.py.
+# The places retired on 1 December 2026 (ARC-D97), read to recognise files left from before the move.
 def legacy_registries(home: Path | None = None) -> Path:
     return _account(home) / "Builds/registries"
 

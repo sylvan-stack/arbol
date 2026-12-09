@@ -15,20 +15,17 @@ from contextlib import ExitStack, suppress
 from pathlib import Path
 
 from arbol_installation.paths import (
-    browser_launcher,
     build_payload_directory,
     build_registry,
     installation_root,
     launcher_directory,
 )
 
-from .browser_rollback import browser_route, recover_browser_rollback, restore_browser, signed_launcher
 from .candidates import candidate_lease, candidate_runs
 from .config import NATIVE_APPLICATIONS, load_json, native_bundles
-from .driver_process import matches, process_identity
 from .launcher import BUILD_PATTERN, Record, deployment_failure, deployment_failures, executable_entry, layout_fits
+from .process_identity import matches, process_identity
 from .promotion import (
-    BROWSER,
     LEGACY_EXCHANGE_ENTRY,
     LEGACY_EXCHANGE_ROUTE,
     check_installed_compatibility,
@@ -42,24 +39,12 @@ from .promotion import (
     verify_bundles,
 )
 from .schema_state import read_schema
-from .service import (
-    atomic_write,
-    browser_release_receipt,
-    browser_support,
-    driver_gate_identity,
-    driver_route_bytes,
-    now,
-    publish_driver_route,
-    show_build,
-)
+from .service import atomic_write, now, publish_route, route_bytes, show_build
 from .stable_catalog import installed_number, read_catalog, refresh
 from .trunk_launcher import fits
 
 
 def stable_record(home: Path, component: str, build: str) -> Record:
-    if component == BROWSER:
-        receipt = browser_release_receipt(home, build)
-        return {"build": build, "source": {"commit": receipt["source"]}, "status": "working"}
     return show_build(str(build_registry(home)), component, build)
 
 
@@ -89,7 +74,7 @@ def tool_changes(home: Path, record: Record, from_build: str,
     previous = build_payload_directory(registry, component, from_build)
     for name, entry in entries.items():
         route = launcher_directory(home) / name
-        before = driver_route_bytes(route)
+        before = route_bytes(route)
         marker = f"# stable-payload {previous}".encode()
         if before is None or executable_entry(str(payload), entry) is None:
             raise ValueError(f"Cannot verify both stable routes for {name}.")
@@ -102,7 +87,7 @@ def tool_changes(home: Path, record: Record, from_build: str,
     if component == "arbol":
         name = LEGACY_EXCHANGE_ROUTE
         route = launcher_directory(home) / name
-        exchange_before = driver_route_bytes(route)
+        exchange_before = route_bytes(route)
         old_record = load_json(str(previous / "build.json"))
         if (old_record["component"] != "arbol" or old_record["build"] != from_build
                 or not old_record.get("promotedAt")):
@@ -125,7 +110,7 @@ def replace_routes(home: Path, changes: Iterable[tuple[Path, Route | None, Route
         if route.name == LEGACY_EXCHANGE_ROUTE:
             publish_exchange_route(home, before, after)
         else:
-            publish_driver_route(route, before, after)
+            publish_route(route, before, after)
 
     completed = []
     try:
@@ -220,13 +205,7 @@ def rollback(component: str, build: str, reason: str, *, to: str | None = None,
                 raise ValueError(f"{component} Build {build} has no stable installation history.")
             failures = deployment_failures(str(build_registry(home)), component)
             known = failures.get(build)
-            if component == BROWSER and known:
-                recover_browser_rollback(home, build, known["restoredBuild"])
             current = installed_number(home, component)
-            if current is None and component.endswith("-driver"):
-                route = launcher_directory(home) / component
-                if driver_gate_identity(route) is not None:
-                    raise ValueError("A registered Driver rollback requires its guarded state deployment.")
             target = to or (known["restoredBuild"] if known else None)
             if already_restored:
                 if target is None or current != target:
@@ -242,8 +221,7 @@ def rollback(component: str, build: str, reason: str, *, to: str | None = None,
             def eligible(number: str) -> Record | None:
                 record = stable_record(home, component, number)
                 if (record["status"] != "working" or record.get("prunedAt") or record["source"]["commit"] == commit
-                        or deployment_failure(failures, record) is not None
-                        or (component != BROWSER and not layout_fits(record))):
+                        or deployment_failure(failures, record) is not None or not layout_fits(record)):
                     return None
                 return record
 
@@ -260,20 +238,8 @@ def rollback(component: str, build: str, reason: str, *, to: str | None = None,
                 raise ValueError("The recorded rollback names a different source or previous Build.")
 
             changes = []
-            browser_restore = None
             if current == build:
-                if component == BROWSER:
-                    transaction = browser_route(home, build, target, guards)
-                    launcher = browser_launcher(home)
-                    if installed_number(home, component) != build:
-                        raise ValueError("The installed Browser release changed during rollback.")
-                    previous = browser_support(home) / "rollback-launchers" / target
-                    if not previous.is_file():
-                        raise ValueError(f"The signed Browser rollback launcher for Build {target} is unavailable.")
-                    original = signed_launcher(launcher, transaction["before"]["launcherSha256"])
-                    replacement = signed_launcher(previous, transaction["after"]["launcherSha256"])
-                    browser_restore = (transaction, original, replacement)
-                elif component in NATIVE_APPLICATIONS:
+                if component in NATIVE_APPLICATIONS:
                     archive = native_restore_folder(home, component, restored, guards)
                 else:
                     changes = list(tool_changes(home, restored, build, guards))
@@ -288,8 +254,6 @@ def rollback(component: str, build: str, reason: str, *, to: str | None = None,
             try:
                 if current == build and component in NATIVE_APPLICATIONS:
                     closed = install_app(home, archive, registry / target, restored, restore=True)
-                elif browser_restore is not None:
-                    restore_browser(home, *browser_restore)
                 elif changes:
                     replace_routes(home, changes)
             except Exception:

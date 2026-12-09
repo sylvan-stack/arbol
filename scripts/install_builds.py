@@ -11,8 +11,7 @@ in the folder and start with that Python. Every launcher already in the folder, 
 tool or by the earlier Node.js tool, is written again with the current launcher code, for the
 same component and registry; so is arbol-trunk, the launcher every Trunk shares. Any other file
 there is left as it is. `source.json` in the tool folder names the source commit the packages came
-from, and whether their inputs had uncommitted changes; `driver-install first-deployment` reads it
-(DRV-6.28). Nothing is written in `~/.local`, `~/Applications` or `~/Library/Application Support`;
+from, and whether their inputs had uncommitted changes. Nothing is written in `~/.local`, `~/Applications` or `~/Library/Application Support`;
 the maintenance launch agent names only `~/.arbol` paths and logs to `~/.arbol/state/arbol-builds`.
 """
 
@@ -40,20 +39,16 @@ from build_support import ROOT, archive, pin, target  # noqa: E402
 sys.path.insert(0, str(ROOT / "src"))
 from arbol_builds.cli import options  # noqa: E402
 from arbol_builds.config import locations  # noqa: E402
-from arbol_builds.driver_admission import COMPONENTS, installed_cohort, recorded_members  # noqa: E402
 from arbol_builds.launcher import ROOT_COMPONENTS, TRUNKS, json_line, write_all  # noqa: E402
 from arbol_builds.service import (  # noqa: E402
     LAUNCHER_MARK,
     SIGINT_LINE,
-    _keep_driver_gate,
     atomic_write,
-    driver_gate_identity,
     shebang,
     write_launcher,
 )
 from arbol_installation.paths import (  # noqa: E402
     BUILDS_TOOL,
-    build_registry,
     builds_tool_for,
     launcher_directory,
     prepare_installation,
@@ -209,9 +204,6 @@ def install_schema_reader(library: Path, python: Path) -> None:
 
 def served(path: Path) -> tuple[str, str] | None:
     """The registry and component of a launcher written by this tool or by the earlier Node.js tool."""
-    gated = driver_gate_identity(path)
-    if gated is not None:
-        return gated
     try:
         if path.is_symlink() or not path.is_file() or path.stat().st_size > LAUNCHER_LIMIT:
             return None
@@ -249,17 +241,6 @@ def served(path: Path) -> tuple[str, str] | None:
     if component != path.name or not isinstance(registry, str) or not os.path.isabs(registry):
         return None
     return registry, path.name
-
-
-def preflight_launchers(folder: Path) -> None:
-    if not folder.exists():
-        return
-    for path in sorted(folder.iterdir()):
-        found = served(path)
-        if found is not None:
-            # Legacy Driver scripts tied to an existing gate/control cannot be
-            # silently refreshed into a bypass either. No authority is created.
-            _keep_driver_gate(str(folder), found[0], found[1])
 
 
 def tool_library(folder: Path) -> Path:
@@ -316,14 +297,6 @@ def install(args: list[str]) -> dict[str, object]:
     if words:
         raise ValueError(USAGE)
     folder = Path(os.path.abspath(values.get("--bin-dir", locations().bin)))
-    # The installed cohort may hold a Driver that this tool's list no longer names, until the provider replacement
-    # retires it (DRV-6.30). Its gates are verified and kept with the names its installation record carries.
-    members = recorded_members(build_registry()) if folder == launcher_directory() else COMPONENTS
-    with installed_cohort(members):
-        return _install(folder)
-
-
-def _install(folder: Path) -> dict[str, object]:
     library = tool_library(folder)
     interpreter = runtime_folder(library) / "python/bin/python3.14"
     try:
@@ -332,9 +305,6 @@ def _install(folder: Path) -> dict[str, object]:
     except ValueError:
         raise ValueError(f"arbol-builds cannot be installed in {folder}: the programs it writes name their Python "
                          "in their first line, which cannot hold a space or a '#', nor a long path.") from None
-    # Recognize and verify every existing gated Driver before runtime/library,
-    # package/tool writes or cleanup. Marked malformed routes refuse here.
-    preflight_launchers(folder)
     if folder == launcher_directory():
         prepare_installation()
         prepare_private(folder)
@@ -342,7 +312,6 @@ def _install(folder: Path) -> dict[str, object]:
     with open(library / ".install.lock", "w") as lock:
         # One install at a time; leftovers of an install that was stopped are removed first.
         fcntl.flock(lock, fcntl.LOCK_EX)
-        preflight_launchers(folder)
         for leftover in [*library.glob("runtime/.unpacking-*"),
                          *(path for name in PACKAGES for path in library.glob(f".{name}-*"))]:
             shutil.rmtree(leftover, ignore_errors=True)

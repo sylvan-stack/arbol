@@ -3,11 +3,11 @@
 
 import ctypes
 import os
-from pathlib import Path
 import plistlib
 import shutil
 import subprocess
 import tempfile
+from pathlib import Path
 
 SOURCE = Path(__file__).resolve().parent
 VERSION = "1.0.1"

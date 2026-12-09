@@ -25,13 +25,7 @@ from typing import NamedTuple
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 from arbol_builds.config import bundle_info  # noqa: E402
-from arbol_installation.paths import (  # noqa: E402
-    apps_directory,
-    browser_launcher,
-    browser_mounts,
-    browser_support,
-    proxy_apps_directory,
-)
+from arbol_installation.paths import apps_directory, proxy_apps_directory  # noqa: E402
 
 IDENTIFIER_PREFIX = "com.sylvan-stack.proxy."
 LAUNCH_SERVICES = Path(
@@ -47,19 +41,6 @@ start() {{
 {start}
 }}
 start || exec /usr/bin/osascript -e {alert}
-"""
-
-# The Browser has no bundle in ~/.arbol/apps. Its launcher starts or joins the selected stable Build, presents
-# the window without focus and reports the Browser's process.
-BROWSER_START = """\
-result="$({launcher} open)" || return
-# Opening the running Browser's bundle brings its window forward, as a click on its Dock icon does.
-process="$(printf '%s' "$result" | /usr/bin/plutil -extract process raw -o - -)" &&
-    executable="$(/bin/ps -o comm= -p "$process")" &&
-    case "$executable" in
-        *.app/Contents/MacOS/*) /usr/bin/open "${{executable%/Contents/MacOS/*}}" ;;
-    esac
-return 0
 """
 
 # The Design System preview is a local web server. Once started it keeps serving after the proxy app ends.
@@ -91,25 +72,12 @@ def bundle_icon(bundle: Path) -> Path | None:
     return icon if icon.is_file() else None
 
 
-def browser_icon() -> Path | None:
-    """The icon of the selected Browser Build, readable while that Build's image is mounted."""
-    selection = browser_support() / "selected.json"
-    if not selection.is_file():
-        return None
-    build = json.loads(selection.read_text(encoding="utf-8")).get("build")
-    return bundle_icon(browser_mounts() / str(build) / "app/ArbolBrowser.app")
-
-
 def installed_apps() -> list[ProxyApp]:
-    """One proxy app for each installed app: the bundles of ~/.arbol/apps, the Browser and the Design System."""
+    """One proxy app for each installed app: the bundles of ~/.arbol/apps and the Design System."""
     apps = [
         ProxyApp(bundle.stem, f"/usr/bin/open {shlex.quote(str(bundle))}", bundle_icon(bundle))
         for bundle in sorted(apps_directory().glob("*.app"))
     ]
-    launcher = browser_launcher()
-    if launcher.is_file():
-        start = BROWSER_START.format(launcher=shlex.quote(str(launcher)))
-        apps.append(ProxyApp("Arbol Browser", start, browser_icon()))
     preview = apps_directory() / "Arbol Design System/preview"
     if preview.is_file():
         start = DESIGN_SYSTEM_START.format(port=DESIGN_SYSTEM_PORT, preview=shlex.quote(str(preview)))

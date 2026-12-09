@@ -280,7 +280,7 @@ def _legacy_path(home: Path, path: Path) -> bool:
 
 def legacy_snapshot(home: Path) -> tuple[list[Run], float]:
     """Only Forester's independently recorded physical identities, never a directory-name scan."""
-    found = []
+    found: list[Run] = []
     with _reader(home, tool_state('forester', home) / 'builds/tracking.sqlite3') as db:
         if db is None:
             return found, 0

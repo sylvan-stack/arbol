@@ -3,14 +3,14 @@
 import json
 import re
 import subprocess
-import time
 from pathlib import Path
+from typing import Any
 
-from arbol_installation.paths import browser_support, build_registry
+from arbol_installation.paths import build_registry
 
 from .config import NATIVE_APPLICATIONS, bundle_info, native_bundles
 from .promotion import stable_lock, verify_native
-from .service import browser_release_number
+from .service import release_number
 
 # csops returns the hash of the code actually mapped into this process, not that of the
 # (possibly replaced) executable at its path. Keep the NSRunningApplication object through quit.
@@ -55,7 +55,7 @@ FileHandle.standardOutput.write(try JSONSerialization.data(withJSONObject: rows)
 '''
 
 
-def native_probe(paths: list[Path], *, tracked: tuple[str, ...] = (), quit_instance: str | None = None) -> list:
+def native_probe(paths: list[Path], *, tracked: tuple[str, ...] = (), quit_instance: str | None = None) -> list[dict[str, Any]]:
     value = subprocess.check_output(['/usr/bin/swift', '-', 'quit' if quit_instance else 'list',
                                      quit_instance or '-', *paths, *('#' + key for key in tracked)], input=NATIVE, text=True, timeout=60)
     return [] if quit_instance else json.loads(value)
@@ -72,7 +72,7 @@ def code_hashes(bundle: Path) -> list[str]:
     return sorted(hashes)
 
 
-def outgoing_identities(home: Path, component: str) -> dict:
+def outgoing_identities(home: Path, component: str) -> dict[str, Any]:
     """Record verified hashes before replacing any installed file. Carry older identities forward."""
     from .stable_catalog import installed_number
     current = installed_number(home, component)
@@ -90,12 +90,12 @@ def outgoing_identities(home: Path, component: str) -> dict:
     return identities
 
 
-def row(component: str, instance: str, running: str, stable: str, reason: str, impact: str, actionable: bool) -> dict:
+def row(component: str, instance: str, running: str, stable: str, reason: str, impact: str, actionable: bool) -> dict[str, Any]:
     return dict(component=component, instance=instance, runningBuild=running, stableBuild=stable,
                 reason=reason, impact=impact, actionable=actionable)
 
 
-def native_rows(home: Path, component: str, target: str) -> list[dict]:
+def native_rows(home: Path, component: str, target: str) -> list[dict[str, Any]]:
     path = build_registry(home) / component / target / 'build.json'
     if not path.exists():
         return []
@@ -112,9 +112,9 @@ def native_rows(home: Path, component: str, target: str) -> list[dict]:
             (running := identities.get(f"{app['id']}:{app['hash']}")) and running != target]
 
 
-def activate(home: Path, component: str, target: str, instance: str, running: str, *, update_catalog: bool = True) -> dict:
+def activate(home: Path, component: str, target: str, instance: str, running: str, *, update_catalog: bool = True) -> dict[str, Any]:
     from .stable_catalog import installed_number, refresh
-    if component not in NATIVE_APPLICATIONS or not all(browser_release_number(b) for b in (target, running)):
+    if component not in NATIVE_APPLICATIONS or not all(release_number(b) for b in (target, running)):
         raise ValueError('Only exact native application instances support interactive restart.')
     with stable_lock(home, component):
         if installed_number(home, component) != target or not any(r['instance'] == instance and r['runningBuild'] == running
@@ -140,94 +140,3 @@ def activate(home: Path, component: str, target: str, instance: str, running: st
     if update_catalog:
         refresh(home)
     return {'component': component, 'instance': instance, 'replacement': replacement, 'build': target, 'status': 'reopened'}
-
-
-def browser_rows(home: Path, target: str) -> list[dict]:
-    # One row per process with a shared release-use lock, not one row per installed image.
-    support = browser_support(home)
-    guards = {str(p): p.name for p in (support / 'uses').glob('*') if browser_release_number(p.name) and p.name != target}
-    if not guards:
-        return []
-    result = subprocess.run(['/usr/sbin/lsof', '-nP', '-Fpfln', '--', *guards], capture_output=True, text=True, timeout=10)
-    if result.returncode not in (0, 1):
-        raise ValueError('Cannot inspect running Browser release guards.')
-    holders = set()
-    pid = lock = ''
-    for field in result.stdout.splitlines():
-        if field.startswith('p'):
-            pid, lock = field[1:], ''
-        elif field.startswith('f'):
-            lock = ''
-        elif field.startswith('l'):
-            lock = field[1:]
-        elif field.startswith('n') and lock in ('R', 'r') and field[1:] in guards and pid.isdecimal():
-            holders.add((pid, guards[field[1:]]))
-    return [row('arbol-browser', f'guard:{build}:{pid}', build, target, 'Earlier signed Browser image is in use.',
-                'Finish the Browser session normally. Its next launch uses the selected image.', False)
-            for pid, build in sorted(holders)]
-
-
-def driver_rows(home: Path, component: str, running: str, target: str) -> list[dict]:
-    from .driver_admission import Authority, reconcile
-    from .driver_payload import registered
-    registry = build_registry(home)
-    authority = Authority(registry, component)
-    with authority.mutex():
-        payload = registered(registry, component, running)
-        custody = reconcile(authority, persist_unknown=False)
-        if custody.unknown:
-            raise ValueError('Driver custody is unknown; no restart action is safe.')
-        invocations = {w['invocation'] for w in custody.writers if w['phase'] == 'active' and w['payloadSha256'] == payload.digest}
-    if not invocations:
-        return []
-    reason = 'A Driver invocation still holds custody.'
-    try:
-        _driver_binding(home, component, running, target)
-    except (ValueError, OSError, KeyError) as error:
-        return [row(component, key, running, target, reason, f'Switch unavailable: {error}', False)
-                for key in sorted(invocations)]
-    return [{**row(component, key, running, target, reason,
-                   'Finish current work on its original Build. Select the registered replacement only when '
-                   'all required custody guards permit it. No Driver is stopped or started.', False),
-             'actionKind': 'selectDriverAfterWork'} for key in sorted(invocations)]
-
-
-def _driver_binding(home: Path, component: str, running: str, target: str) -> None:
-    from .component_release import registered_selection
-    from .driver_admission import COMPONENTS, fresh_install
-
-    if component not in COMPONENTS or not all(browser_release_number(b) for b in (target, running)):
-        raise ValueError('Expected exact Driver and numbered releases.')
-    registry = build_registry(home)
-    current = fresh_install(registry)
-    if not current or current['phase'] != 'complete' or not any(
-            entry['component'] == component and entry['build'] == running for entry in current['components']):
-        raise ValueError('The selected Driver cohort changed.')
-    registered_selection(registry, current, (component, target))
-
-
-def switch_after_work(home: Path, component: str, target: str, instance: str, running: str) -> dict:
-    """Expedite the already durable release request, never terminate or relaunch an invocation."""
-    from .component_release import select_driver
-    from .driver_admission import fresh_install
-    from .stable_catalog import refresh
-
-    _driver_binding(home, component, running, target)
-    if not any(r['instance'] == instance and r.get('actionKind') == 'selectDriverAfterWork'
-               for r in driver_rows(home, component, running, target)):
-        raise ValueError('The invocation cannot be verified; refresh the tray.')
-    for delay in (1, 2, 4, 8, 15):
-        time.sleep(delay)
-        current = fresh_install(build_registry(home))
-        if current and current['phase'] == 'complete' and any(
-                row['component'] == component and row['build'] == target for row in current['components']):
-            return {'status': 'selected', 'component': component, 'build': target}
-        _driver_binding(home, component, running, target)
-        if driver_rows(home, component, running, target):
-            continue
-        # Guarded selection rechecks the full cohort under its existing deployment locks.
-        result = select_driver(home, component, target)
-        refresh(home)
-        return result
-    return {'status': 'awaitingSelection', 'component': component, 'build': target,
-            'detail': 'Work continues; the registered release remains queued for guarded maintenance.'}
