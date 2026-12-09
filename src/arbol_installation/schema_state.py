@@ -1,4 +1,4 @@
-"""Read the installed schema through the migration tool (ARC-4.1)."""
+"""Read the installed schema through the migration tool of this package (ARC-4.1)."""
 
 import json
 import subprocess
@@ -7,16 +7,23 @@ from pathlib import Path
 from typing import NamedTuple
 from urllib.parse import unquote, urlsplit
 
-from arbol_installation.paths import builds_tool_for, database_settings
+from .paths import database_settings
 
-from .launcher import positive
-
+PACKAGE = Path(__file__).resolve().parents[2]
 SCHEMA_STATUS_SECONDS = 10
 SCHEMA_ERRORS = {
     "unavailable": ("database_unavailable", "Cannot read the installed Arbol database."),
     "uninitialized": ("schema_uninitialized", "The installed Arbol database has no initialized schema."),
     "invalid": ("schema_invalid", "The installed Arbol migration history could not be verified."),
 }
+# The migration tool imports its sibling modules and psycopg, which a packaged Build keeps in runtime/site-packages.
+RUN_TOOL = (
+    "import runpy, sys\n"
+    "sys.path[:0] = sys.argv[1:3]\n"
+    "del sys.argv[1:3]\n"
+    "sys.argv[0] = sys.path[0] + '/migrate_schema.py'\n"
+    "runpy.run_path(sys.argv[0], run_name='__main__')\n"
+)
 
 
 class SchemaPair(NamedTuple):
@@ -30,8 +37,7 @@ class SchemaState(NamedTuple):
 
 
 def read_schema() -> SchemaState:
-    """Use the release staged beside the launcher or registry tool, with the one configured database name."""
-    tool = builds_tool_for(Path(sys.argv[0]).resolve().parent) / "schema" / "migrate_schema.py"
+    """Ask the migration tool for the revision of the one configured database."""
     try:
         settings = json.loads(database_settings().read_text(encoding="utf-8"))
         if not isinstance(settings, dict) or set(settings) != {"address", "database"}:
@@ -41,7 +47,8 @@ def read_schema() -> SchemaState:
             return SchemaState("unavailable")
         url = urlsplit(address)
         host = unquote(url.hostname or "", errors="strict")
-        command = [sys.executable, "-EsB", str(tool), f"--database={name}"]
+        command = [sys.executable, "-I", "-B", "-c", RUN_TOOL, str(PACKAGE / "database"),
+                   str(PACKAGE / "runtime/site-packages"), f"--database={name}"]
         if host.startswith("/"):
             if (url.scheme not in ("postgresql", "postgres") or url.password is not None
                     or url.path not in ("", "/") or url.query or url.fragment or not url.username or not url.port):
@@ -64,7 +71,7 @@ def read_schema() -> SchemaState:
     if result.returncode and isinstance(status, str) and status in SCHEMA_ERRORS:
         return SchemaState(status)
     revision, version = payload.get("revision"), payload.get("compatibilityVersion")
-    if (result.returncode == 0 and status == "ready" and type(revision) is int and positive(revision)
-            and type(version) is int and positive(version) and version <= revision):
+    if (result.returncode == 0 and status == "ready" and type(revision) is int and type(version) is int
+            and 1 <= version <= revision):
         return SchemaState("ready", SchemaPair(revision, version))
     return SchemaState("invalid")

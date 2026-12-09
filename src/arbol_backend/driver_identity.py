@@ -5,11 +5,11 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import os
 from collections import defaultdict
 from contextlib import suppress
 from dataclasses import dataclass
 
-from arbol_builds.service import route_bytes
 from arbol_installation.paths import launcher_directory
 
 from .bridge import constant, finite, pairs
@@ -41,10 +41,14 @@ def selection(identity: Identity, driver: str) -> DriverSelection:
     if driver not in PROOF_DRIVERS:
         raise unavailable()
     route = standalone_driver_route(identity, driver) or launcher_directory(identity.home) / f"arbol-{driver}-driver"
-    launcher = route_bytes(route)
-    if launcher is None:
+    try:
+        entry = route.resolve(strict=True)
+    except OSError:
+        raise unavailable() from None
+    if not os.access(entry, os.X_OK):
         raise unavailable()
-    return DriverSelection((str(route),), hashlib.sha256(launcher[0]).hexdigest())
+    # The command links to the entry of the Installed Build, so the resolved path names that Build.
+    return DriverSelection((str(route),), hashlib.sha256(os.fsencode(entry)).hexdigest())
 
 
 def decode_proof(data: bytes, driver: str, native_id: str) -> SubscriptionProof:

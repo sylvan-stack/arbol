@@ -48,4 +48,20 @@ comment-only. Record low/commented status and footer location in the inventory.
 Never use skipped tests, disabled suites or executable wrappers as archives.
 Re-admission requires distinct new evidence.
 
-Use the normal Build entry points and report the checks actually run.
+Report the checks actually run.
+
+## Builds
+
+Two kinds of Build exist. Use these words and no others.
+
+- A **Candidate** is a Build made for testing. A Candidate app shows an orange outline.
+- The **Installed Build**, also called the Installation, is the Build in use. Say "installed" or "current".
+
+"Build this candidate" means run `scripts/build` and run the result for testing. Leave the Installed Build as
+it is unless the owner says "build and install it". "Install this candidate" means run
+`scripts/install <candidate-folder>`, which makes the Candidate the Installed Build. The words "promote" and
+"stable Build" are retired.
+
+`scripts/build` prints the Candidate folder in `~/Builds/arbol-candidates/<component>/<build>/`.
+`scripts/install` moves it to `~/.arbol/installed/<component>/<build>/` and links the component's commands in
+`~/.arbol/bin/`. A Build runs static checks and no tests.

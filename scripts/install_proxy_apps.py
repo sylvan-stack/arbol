@@ -4,7 +4,7 @@
 
 The installed apps are in the hidden `~/.arbol`, where Finder, Spotlight and the Dock do not show them. A proxy
 app is a small bundle with an app's name and icon. Its program starts the app from its installed place, so it
-always starts the stable Build installed last and needs no change after a promotion. Run the script again
+always starts the Installed Build and needs no change after an install. Run the script again
 after a new app or a changed icon: it writes every proxy app again. An app in `~/Applications` that has an
 installed app's name and is not a proxy app is left as it is and reported.
 """
@@ -24,7 +24,6 @@ from pathlib import Path
 from typing import NamedTuple
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
-from arbol_builds.config import bundle_info  # noqa: E402
 from arbol_installation.paths import apps_directory, proxy_apps_directory  # noqa: E402
 
 IDENTIFIER_PREFIX = "com.sylvan-stack.proxy."
@@ -36,7 +35,7 @@ DESIGN_SYSTEM_PORT = 6011
 # A proxy app's program. `start` fails when the installed app cannot be started.
 PROGRAM = """\
 #!/bin/sh
-# Proxy app for {name} (ARC-5.18). It starts the stable {name} installed in ~/.arbol.
+# Proxy app for {name} (ARC-5.18). It starts the {name} installed in ~/.arbol.
 start() {{
 {start}
 }}
@@ -55,6 +54,15 @@ if ! /usr/bin/nc -z 127.0.0.1 {port} >/dev/null 2>&1; then
 fi
 /usr/bin/nc -z 127.0.0.1 {port} >/dev/null 2>&1 && /usr/bin/open http://127.0.0.1:{port}/
 """
+
+
+def bundle_info(bundle: Path) -> dict[str, object]:
+    """A bundle's Info.plist, or nothing when the bundle has none that reads."""
+    try:
+        info = plistlib.loads((bundle / "Contents/Info.plist").read_bytes())
+    except (OSError, ValueError, plistlib.InvalidFileException):
+        return {}
+    return info if isinstance(info, dict) else {}
 
 
 class ProxyApp(NamedTuple):
@@ -90,7 +98,7 @@ def write_bundle(app: ProxyApp, bundle: Path) -> None:
     program = contents / "MacOS/proxy"
     program.parent.mkdir(parents=True)
     title = json.dumps(f"{app.name} did not start")
-    message = json.dumps(f"The proxy app in ~/Applications could not start the stable {app.name} in ~/.arbol.")
+    message = json.dumps(f"The proxy app in ~/Applications could not start the installed {app.name} in ~/.arbol.")
     alert = shlex.quote(f"display alert {title} message {message}")
     start = textwrap.indent(app.start.rstrip("\n"), "    ")
     program.write_text(PROGRAM.format(name=app.name, start=start, alert=alert), encoding="utf-8")

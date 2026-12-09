@@ -1,4 +1,9 @@
 #!/bin/sh
-# Development entry; scripts/install_builds.py installs it on the pinned Python.
-root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
+# ~/.arbol/bin/arbol-agents is a link to this file in the Installed Build.
+self=$0
+[ ! -L "$self" ] || self=$(readlink "$self")
+root=$(CDPATH= cd -- "$(dirname -- "$self")/.." && pwd)
+if [ -x "$root/runtime/python/bin/python3.14" ]; then
+  exec "$root/runtime/python/bin/python3.14" -I -B "$root/bin/agents_entry.py" "$@"
+fi
 exec "$root/.venv/bin/python" -I -B "$root/bin/agents_entry.py" "$@"
