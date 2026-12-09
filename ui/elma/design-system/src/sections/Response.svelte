@@ -6,16 +6,12 @@
  import ToolCall from './ToolCall.svelte';
  import AskUserQuestion from './AskUserQuestion.svelte';
  import AnswerThreshold from './AnswerThreshold.svelte';
- import { clock,failureCause,foresterHookLabels,limitReset,type ExchangeError,type ForesterHookCounts,type IntakeFindings,type Answer,type QuestionView,type ResponseBlock,type ToolView,type ToolDetails } from './elma-response';
- let {blocks=[] as ResponseBlock[],streaming=false,statusLabel,startedAt,endedAt,inferenceEndedAt,intakeFindings,foresterHooks,phaseBackgrounds=false,now=Date.now(),error,questions=[],notes=[],showBeacon=false,onbeacon,onopenLink,onloadTool,oncopyAnswer,openTools,onToolOpen,onanswer,onretry,oncontinue,failureBusy=false,signIn}: {blocks?:ResponseBlock[];streaming?:boolean;statusLabel?:string;startedAt?:string;endedAt?:string;inferenceEndedAt?:string;intakeFindings?:IntakeFindings;foresterHooks?:ForesterHookCounts;phaseBackgrounds?:boolean;now?:number;questions?:QuestionView[];error?:ExchangeError;notes?:string[];showBeacon?:boolean;onbeacon?:()=>void;onopenLink?:(url:string)=>Promise<unknown>;onloadTool?:(tool:ToolView)=>Promise<ToolDetails>;oncopyAnswer?:(text:string)=>Promise<void>;openTools?:Record<string,boolean>;onToolOpen?:(id:string,open:boolean)=>void;onanswer?:(question:QuestionView,answer:Answer)=>void;onretry?:()=>void;oncontinue?:()=>void;failureBusy?:boolean;signIn?:string}=$props();
+ import { clock,failureCause,limitReset,type ExchangeError,type Answer,type QuestionView,type ResponseBlock,type ToolView,type ToolDetails } from './elma-response';
+ let {blocks=[] as ResponseBlock[],streaming=false,statusLabel,startedAt,endedAt,inferenceEndedAt,phaseBackgrounds=false,now=Date.now(),error,questions=[],notes=[],showBeacon=false,onbeacon,onopenLink,onloadTool,oncopyAnswer,openTools,onToolOpen,onanswer,onretry,oncontinue,failureBusy=false,signIn}: {blocks?:ResponseBlock[];streaming?:boolean;statusLabel?:string;startedAt?:string;endedAt?:string;inferenceEndedAt?:string;phaseBackgrounds?:boolean;now?:number;questions?:QuestionView[];error?:ExchangeError;notes?:string[];showBeacon?:boolean;onbeacon?:()=>void;onopenLink?:(url:string)=>Promise<unknown>;onloadTool?:(tool:ToolView)=>Promise<ToolDetails>;oncopyAnswer?:(text:string)=>Promise<void>;openTools?:Record<string,boolean>;onToolOpen?:(id:string,open:boolean)=>void;onanswer?:(question:QuestionView,answer:Answer)=>void;onretry?:()=>void;oncontinue?:()=>void;failureBusy?:boolean;signIn?:string}=$props();
  const reset=$derived(error?limitReset(error,endedAt):undefined);
  const recorded=(value?:string):value is string=>!!value&&Number.isFinite(Date.parse(value));
  const answer=$derived(blocks.filter(block=>block.kind==='text').map(block=>block.kind==='text'?block.text:'').join('\n\n'));
  const work=$derived(blocks.filter(block=>block.kind!=='text'));
- const hookSummary = $derived(Object.entries(foresterHookLabels).flatMap(([event, label]) => {
-  const count = foresterHooks?.[event as keyof ForesterHookCounts];
-  return count ? [count > 1 ? `${label} ×${count}` : label] : [];
- }).join(', '));
  let copied=$state(''),threshold=$state<HTMLDivElement>();
  async function copy(){try{await(oncopyAnswer?.(answer)??navigator.clipboard.writeText(answer));copied='Answer copied';}catch{copied='The answer could not be copied.';}}
  function beacon(){if(onbeacon)onbeacon();else threshold?.scrollIntoView({block:'start'});}
@@ -39,22 +35,9 @@
   {@render rows()}
  {/if}
 {/snippet}
-{#snippet intakeRows()}
- {#if intakeFindings?.glossaryTerms}
-  <p class="exchange-update" data-reading-stop>
-   {intakeFindings.glossaryTerms.length ? 'Glossary terms found: '+intakeFindings.glossaryTerms.join(', ') : 'No Glossary terms found'}
-  </p>
- {/if}
- {#if intakeFindings?.operationalArtifacts?.length}
-  <p class="exchange-update" data-reading-stop>Operational artifacts included: {intakeFindings.operationalArtifacts.join(', ')}</p>
- {/if}
-{/snippet}
 {#snippet executionRows()}
  {#if recorded(startedAt)}
   <p class="exchange-update" data-reading-stop>Inference started at <time datetime={startedAt}>{clock(startedAt,true)}</time></p>
- {/if}
- {#if hookSummary}
-  <p class="exchange-update" data-reading-stop>Forester hooks called: {hookSummary}</p>
  {/if}
  {#if streaming}
   {@render render(blocks)}
@@ -69,10 +52,7 @@
  {/if}
 {/snippet}
 <article class="response" class:phase-backgrounds={phaseBackgrounds} aria-label="Assistant response">
- {#if intakeFindings?.glossaryTerms || intakeFindings?.operationalArtifacts?.length}
-  {@render phaseBand('intake', intakeRows)}
- {/if}
- {@render phaseBand(recorded(startedAt) || hookSummary || blocks.length ? 'execution' : undefined, executionRows)}
+ {@render phaseBand(recorded(startedAt) || blocks.length ? 'execution' : undefined, executionRows)}
  {#if recorded(inferenceEndedAt)}
   {@const ended = inferenceEndedAt}
   {#snippet finalizationRows()}
