@@ -425,6 +425,15 @@ final class Editor: ObservableObject {
         _ = edit { $0[flag.id]?["enabled"] = enabled }
     }
 
+    /// Saves one value for several flags in a single profile update. Group overrides keep their mode.
+    func set(keys: [String], enabled: Bool) {
+        _ = edit { values in
+            for key in keys {
+                values[key, default: [:]]["enabled"] = enabled
+            }
+        }
+    }
+
     func remove(_ flag: Flag) {
         _ = edit { $0.removeValue(forKey: flag.id) }
     }
@@ -471,12 +480,15 @@ final class Editor: ObservableObject {
 struct FlagWindow: View {
     static let preferredWidth: CGFloat = 520
     private static let titleHeight: CGFloat = 40
+    private static let selectionBarHeight: CGFloat = 49
 
     @ObservedObject var editor: Editor
     let isTemporary: Bool
     @State private var removing: Flag?
     @State private var hoveredFlag: String?
     @State private var rowsHeight: CGFloat = 0
+    @State private var selecting = false
+    @State private var selected: Set<String> = []
 
     var body: some View {
         VStack(spacing: 0) {
@@ -494,10 +506,8 @@ struct FlagWindow: View {
                         }
                     }
                     relayRows
-                    if let snapshot = editor.snapshot {
-                        ForEach(snapshot.flags.filter { !RestrictionGroup.keys.contains($0.id) }) { flag in
-                            additionalFlagRow(flag)
-                        }
+                    ForEach(additionalFlags) { flag in
+                        additionalFlagRow(flag)
                     }
                 }
                 .padding(.horizontal, 20)
@@ -505,13 +515,18 @@ struct FlagWindow: View {
                 .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { rowsHeight = $0 }
             }
             .scrollBounceBehavior(.basedOnSize)
+
+            if selecting {
+                selectionBar
+            }
         }
         .frame(minWidth: 350, minHeight: 145)
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             editor.refreshRelay()
         }
         .background(FlagWindowSizing(preferredSize: NSSize(
-            width: Self.preferredWidth, height: max(180, Self.titleHeight + rowsHeight)
+            width: Self.preferredWidth,
+            height: max(180, Self.titleHeight + rowsHeight + (selecting ? Self.selectionBarHeight : 0))
         )))
         .overlay {
             if isTemporary && editor.temporaryOutlineEnabled {
@@ -565,13 +580,83 @@ struct FlagWindow: View {
             } message: { flag in Text("Remove ‘\(flag.id)’ and its attributes from this profile?") }
     }
 
+    private var additionalFlags: [Flag] {
+        editor.snapshot?.flags.filter { !RestrictionGroup.keys.contains($0.id) } ?? []
+    }
+
+    /// Selected flag codes in display order. Codes that left the profile are skipped.
+    private var selectedKeys: [String] {
+        guard editor.snapshot != nil else { return [] }
+        let displayed = RestrictionGroup.all.flatMap { $0.rules.map(\.id) } + additionalFlags.map(\.id)
+        return displayed.filter(selected.contains)
+    }
+
+    private func selection(of key: String) -> Binding<Bool> {
+        Binding {
+            selected.contains(key)
+        } set: { isSelected in
+            if isSelected {
+                selected.insert(key)
+            } else {
+                selected.remove(key)
+            }
+        }
+    }
+
+    /// Turns selection mode on, then selects the keys, or clears them when all are already selected.
+    private func toggleSelection(_ keys: [String]) {
+        selecting = true
+        if keys.allSatisfy(selected.contains) {
+            selected.subtract(keys)
+        } else {
+            selected.formUnion(keys)
+        }
+    }
+
+    private var selectionBar: some View {
+        VStack(spacing: 0) {
+            Divider()
+            HStack {
+                Button("Cancel") {
+                    selecting = false
+                    selected = []
+                }
+                .keyboardShortcut(.cancelAction)
+                Spacer()
+                Group {
+                    Button("Copy Codes") {
+                        NSPasteboard.general.clearContents()
+                        NSPasteboard.general.setString(selectedKeys.joined(separator: ","), forType: .string)
+                    }
+                    .help("Copies the selected flag codes, separated by commas.")
+                    Button("Disable Selected") { editor.set(keys: selectedKeys, enabled: false) }
+                    Button("Enable Selected") { editor.set(keys: selectedKeys, enabled: true) }
+                }
+                .disabled(selectedKeys.isEmpty)
+            }
+            .padding(.horizontal, 20)
+            .frame(maxHeight: .infinity)
+        }
+        .frame(height: Self.selectionBarHeight)
+    }
+
     private func groupRows(_ group: RestrictionGroup) -> some View {
         let selection = editor.mode(for: group)
         let dimmed = selection.wrappedValue == .off
+        let ruleKeys = group.rules.map(\.id)
         return VStack(alignment: .leading, spacing: 3) {
             HStack {
-                Text(group.label).fontWeight(.semibold).accessibilityHidden(true)
-                Spacer()
+                HStack {
+                    if selecting {
+                        Toggle(sources: ruleKeys.map(self.selection(of:)), isOn: \.self) { Text(group.label) }
+                            .toggleStyle(.checkbox)
+                            .labelsHidden()
+                    }
+                    Text(group.label).fontWeight(.semibold).accessibilityHidden(true)
+                    Spacer()
+                }
+                .contentShape(Rectangle())
+                .gesture(TapGesture().modifiers(.command).onEnded { toggleSelection(ruleKeys) })
                 Picker(group.label, selection: selection) {
                     ForEach(GroupMode.allCases, id: \.self) { mode in
                         Text(mode.rawValue).tag(mode)
@@ -582,6 +667,10 @@ struct FlagWindow: View {
                 .fixedSize(horizontal: true, vertical: false)
             }
             .frame(minHeight: 34)
+            .accessibilityElement(children: .contain)
+            .accessibilityActions {
+                Button(ruleKeys.allSatisfy(selected.contains) ? "Deselect" : "Select") { toggleSelection(ruleKeys) }
+            }
 
             ForEach(group.rules) { rule in
                 flagRow(rule.label, key: rule.id, isOn: editor.setting(rule), detail: rule.detail, hooks: rule.hooks)
@@ -598,7 +687,7 @@ struct FlagWindow: View {
                 .frame(minHeight: 34)
                 .accessibilityAddTraits(.isHeader)
             flagRow("Relay Forester Feed", key: DeckTalkRelay.label, isOn: editor.relaySetting,
-                    detail: editor.relayDetail)
+                    detail: editor.relayDetail, selectable: false)
                 .disabled(!editor.relayEditable)
                 .padding(.leading, 17)
         }
@@ -614,35 +703,47 @@ struct FlagWindow: View {
     }
 
     private func flagRow(_ title: String, key: String, isOn: Binding<Bool>, detail: String? = nil,
-                         hooks: [RestrictionGroup.Hook] = []) -> some View {
+                         hooks: [RestrictionGroup.Hook] = [], selectable: Bool = true) -> some View {
         let hookNames = hooks.map(\.rawValue).joined(separator: " · ")
-        return Toggle(isOn: isOn) {
-            VStack(alignment: .leading, spacing: 3) {
-                Text(title)
-                if let detail {
-                    Text(detail).font(.caption).foregroundStyle(.secondary).accessibilityHidden(true)
-                }
-                if !hooks.isEmpty {
-                    Text(hookNames).font(.system(.caption2, design: .monospaced)).foregroundStyle(.secondary)
-                        .accessibilityHidden(true)
-                }
+        return HStack(spacing: 8) {
+            if selecting && selectable {
+                Toggle(isOn: selection(of: key)) { Text(title) }
+                    .toggleStyle(.checkbox)
+                    .labelsHidden()
             }
-            .fixedSize(horizontal: false, vertical: true)
-            .padding(.vertical, detail == nil ? 0 : 5)
+            Toggle(isOn: isOn) {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(title)
+                    if let detail {
+                        Text(detail).font(.caption).foregroundStyle(.secondary).accessibilityHidden(true)
+                    }
+                    if !hooks.isEmpty {
+                        Text(hookNames).font(.system(.caption2, design: .monospaced)).foregroundStyle(.secondary)
+                            .accessibilityHidden(true)
+                    }
+                }
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.vertical, detail == nil ? 0 : 5)
+            }
+                .toggleStyle(FlagToggleStyle(commandClick: selectable ? { toggleSelection([key]) } : nil))
+                .frame(minHeight: 34)
+                .contentShape(Rectangle())
+                .onHover { inside in
+                    if inside { hoveredFlag = key }
+                    else if hoveredFlag == key { hoveredFlag = nil }
+                }
+                .anchorPreference(key: HoveredFlagBounds.self, value: .bounds) {
+                    hoveredFlag == key ? $0 : nil
+                }
+                .accessibilityLabel(title)
+                .accessibilityHint([detail, hooks.isEmpty ? nil : "Forester hooks: \(hookNames).", key]
+                    .compactMap { $0 }.joined(separator: " "))
+                .accessibilityActions {
+                    if selectable {
+                        Button(selected.contains(key) ? "Deselect" : "Select") { toggleSelection([key]) }
+                    }
+                }
         }
-            .toggleStyle(FlagToggleStyle())
-            .frame(minHeight: 34)
-            .contentShape(Rectangle())
-            .onHover { inside in
-                if inside { hoveredFlag = key }
-                else if hoveredFlag == key { hoveredFlag = nil }
-            }
-            .anchorPreference(key: HoveredFlagBounds.self, value: .bounds) {
-                hoveredFlag == key ? $0 : nil
-            }
-            .accessibilityLabel(title)
-            .accessibilityHint([detail, hooks.isEmpty ? nil : "Forester hooks: \(hookNames).", key]
-                .compactMap { $0 }.joined(separator: " "))
     }
 
     private func flagKey(_ key: String, above row: CGRect, in size: CGSize) -> some View {
@@ -683,8 +784,17 @@ private struct HoveredFlagBounds: PreferenceKey {
 }
 
 private struct FlagToggleStyle: ToggleStyle {
+    /// Runs instead of the switch toggle when the row is clicked with Command held.
+    let commandClick: (() -> Void)?
+
     func makeBody(configuration: Configuration) -> some View {
-        Button { configuration.isOn.toggle() } label: {
+        Button {
+            if let commandClick, NSEvent.modifierFlags.contains(.command) {
+                commandClick()
+            } else {
+                configuration.isOn.toggle()
+            }
+        } label: {
             FlagSwitchRow(isOn: configuration.isOn, label: configuration.label)
         }
         .buttonStyle(.plain)
