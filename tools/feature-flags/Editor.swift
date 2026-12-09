@@ -11,6 +11,7 @@ private struct RestrictionGroup: Identifiable {
         case sessionEnd = "SessionEnd"
         case preCommit = "pre-commit"
         case prePush = "pre-push"
+        case commitMsg = "commit-msg"
     }
 
     struct Rule: Identifiable {
@@ -20,6 +21,8 @@ private struct RestrictionGroup: Identifiable {
         let fallback: () -> Bool
         var previousGroupKeys: [String] = []
         var hooks: [Hook] = []
+        /// The row offers Check beside Off and On: no instruction, and Forester checks the action.
+        var offersCheck = false
     }
 
     let id: String
@@ -248,13 +251,17 @@ private struct RestrictionGroup: Identifiable {
     private static let gitIdentityKey = "agent_policy__git_identity"
     static let gitIdentity = Self(id: gitIdentityKey, label: "Git identity", rules: [
         .init(id: gitIdentityKey + "__require_owner_identity", label: "Require the configured Git identity",
-              detail: "Tells agents to use the configured author and committer identity.", fallback: { true }),
+              detail: "On tells agents to use the configured author and committer identity. Check refuses a commit that carries another one.",
+              fallback: { true }, hooks: [.preToolUse, .commitMsg], offersCheck: true),
         .init(id: gitIdentityKey + "__disallow_commit_attribution", label: "Exclude agent credit from commits",
-              detail: "Tells agents to omit agent credit from commit messages and trailers.", fallback: { true }),
+              detail: "On tells agents to omit agent credit from commit messages and trailers. Check refuses a commit message that has it.",
+              fallback: { true }, hooks: [.preToolUse, .commitMsg], offersCheck: true),
         .init(id: gitIdentityKey + "__disallow_pr_attribution", label: "Exclude agent credit from pull requests",
-              detail: "Tells agents to omit agent credit from pull request titles and descriptions.", fallback: { true }),
+              detail: "On tells agents to omit agent credit from pull request titles and descriptions. Check refuses a pull request that has it.",
+              fallback: { true }, hooks: [.preToolUse], offersCheck: true),
         .init(id: gitIdentityKey + "__require_history_rewrite_request", label: "Require a request for identity rewrites",
-              detail: "Tells agents to get the owner’s request before rewriting identity or attribution history.", fallback: { true })
+              detail: "On tells agents to get the owner’s request before rewriting identity or attribution history. Check refuses the first rewrite of a chat.",
+              fallback: { true }, hooks: [.preToolUse], offersCheck: true)
     ])
 
     static let all = [forester, systemInstructions, gitIdentity, builds]
@@ -318,6 +325,17 @@ private enum GroupMode: String, CaseIterable {
         case .on: true
         }
     }
+}
+
+/// How a rule that offers Check reaches the agent.
+private enum Delivery: String, CaseIterable {
+    case off = "Off"
+    case check = "Check"
+    case on = "On"
+
+    /// The profile attribute that marks Check on an enabled flag.
+    static let attribute = "delivery"
+    static let onViolation = "on_violation"
 }
 
 @MainActor
@@ -471,6 +489,24 @@ final class Editor: ObservableObject {
         } set: { enabled in
             _ = self.edit { values in
                 values[rule.id, default: [:]]["enabled"] = enabled
+            }
+        }
+    }
+
+    /// Off saves the flag disabled and keeps its attribute. Check and On save it enabled with and without the attribute.
+    fileprivate func delivery(_ rule: RestrictionGroup.Rule) -> Binding<Delivery> {
+        Binding {
+            let values = self.snapshot?.values ?? [:]
+            guard self.enabled(rule, values: values) else { return .off }
+            return values[rule.id]?[Delivery.attribute] as? String == Delivery.onViolation ? .check : .on
+        } set: { delivery in
+            _ = self.edit { values in
+                values[rule.id, default: [:]]["enabled"] = delivery != .off
+                switch delivery {
+                case .off: break
+                case .check: values[rule.id]?[Delivery.attribute] = Delivery.onViolation
+                case .on: values[rule.id]?.removeValue(forKey: Delivery.attribute)
+                }
             }
         }
     }
@@ -659,10 +695,17 @@ struct FlagWindow: View {
             .frame(minHeight: 34)
 
             ForEach(group.rules) { rule in
-                flagRow(rule.label, key: rule.id, isOn: editor.setting(rule), detail: rule.detail, hooks: rule.hooks)
-                    .saturation(dimmed ? 0 : 1)
-                    .opacity(dimmed ? 0.55 : 1)
-                    .padding(.leading, 17)
+                Group {
+                    if rule.offersCheck {
+                        deliveryRow(rule)
+                    } else {
+                        flagRow(rule.label, key: rule.id, isOn: editor.setting(rule), detail: rule.detail,
+                                hooks: rule.hooks)
+                    }
+                }
+                .saturation(dimmed ? 0 : 1)
+                .opacity(dimmed ? 0.55 : 1)
+                .padding(.leading, 17)
             }
         }
     }
@@ -688,6 +731,67 @@ struct FlagWindow: View {
             .contextMenu { Button("Remove…") { removing = flag } }
     }
 
+    private func flagLabel(_ title: String, detail: String?, hookNames: String) -> some View {
+        VStack(alignment: .leading, spacing: 3) {
+            Text(title)
+            if let detail {
+                Text(detail).font(.caption).foregroundStyle(.secondary).accessibilityHidden(true)
+            }
+            if !hookNames.isEmpty {
+                Text(hookNames).font(.system(.caption2, design: .monospaced)).foregroundStyle(.secondary)
+                    .accessibilityHidden(true)
+            }
+        }
+        .fixedSize(horizontal: false, vertical: true)
+        .padding(.vertical, detail == nil ? 0 : 5)
+    }
+
+    /// Reports the hovered row, so the window shows its code key above it.
+    private func hoverTracked(_ row: some View, key: String) -> some View {
+        row.frame(minHeight: 34)
+            .contentShape(Rectangle())
+            .onHover { inside in
+                if inside { hoveredFlag = key }
+                else if hoveredFlag == key { hoveredFlag = nil }
+            }
+            .anchorPreference(key: HoveredFlagBounds.self, value: .bounds) {
+                hoveredFlag == key ? $0 : nil
+            }
+    }
+
+    /// A rule with three states. Command-click on its text selects the row, as on a switch row.
+    private func deliveryRow(_ rule: RestrictionGroup.Rule) -> some View {
+        let hookNames = rule.hooks.map(\.rawValue).joined(separator: " · ")
+        return HStack(spacing: 8) {
+            if selecting {
+                Toggle(isOn: selection(of: rule.id)) { Text(rule.label) }
+                    .toggleStyle(.checkbox)
+                    .labelsHidden()
+            }
+            hoverTracked(HStack {
+                flagLabel(rule.label, detail: rule.detail, hookNames: hookNames)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .contentShape(Rectangle())
+                    .onTapGesture {
+                        if NSEvent.modifierFlags.contains(.command) { toggleSelection(rule.id) }
+                    }
+                Picker(rule.label, selection: editor.delivery(rule)) {
+                    ForEach(Delivery.allCases, id: \.self) { delivery in
+                        Text(delivery.rawValue).tag(delivery)
+                    }
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .fixedSize(horizontal: true, vertical: false)
+                .accessibilityHint([rule.detail, "Forester hooks in Check: \(hookNames).", rule.id]
+                    .joined(separator: " "))
+                .accessibilityActions {
+                    Button(selected.contains(rule.id) ? "Deselect" : "Select") { toggleSelection(rule.id) }
+                }
+            }, key: rule.id)
+        }
+    }
+
     private func flagRow(_ title: String, key: String, isOn: Binding<Bool>, detail: String? = nil,
                          hooks: [RestrictionGroup.Hook] = [], selectable: Bool = true) -> some View {
         let hookNames = hooks.map(\.rawValue).joined(separator: " · ")
@@ -697,30 +801,11 @@ struct FlagWindow: View {
                     .toggleStyle(.checkbox)
                     .labelsHidden()
             }
-            Toggle(isOn: isOn) {
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(title)
-                    if let detail {
-                        Text(detail).font(.caption).foregroundStyle(.secondary).accessibilityHidden(true)
-                    }
-                    if !hooks.isEmpty {
-                        Text(hookNames).font(.system(.caption2, design: .monospaced)).foregroundStyle(.secondary)
-                            .accessibilityHidden(true)
-                    }
-                }
-                .fixedSize(horizontal: false, vertical: true)
-                .padding(.vertical, detail == nil ? 0 : 5)
-            }
-                .toggleStyle(FlagToggleStyle(commandClick: selectable ? { toggleSelection(key) } : nil))
-                .frame(minHeight: 34)
-                .contentShape(Rectangle())
-                .onHover { inside in
-                    if inside { hoveredFlag = key }
-                    else if hoveredFlag == key { hoveredFlag = nil }
-                }
-                .anchorPreference(key: HoveredFlagBounds.self, value: .bounds) {
-                    hoveredFlag == key ? $0 : nil
-                }
+            hoverTracked(
+                Toggle(isOn: isOn) { flagLabel(title, detail: detail, hookNames: hookNames) }
+                    .toggleStyle(FlagToggleStyle(commandClick: selectable ? { toggleSelection(key) } : nil)),
+                key: key
+            )
                 .accessibilityLabel(title)
                 .accessibilityHint([detail, hooks.isEmpty ? nil : "Forester hooks: \(hookNames).", key]
                     .compactMap { $0 }.joined(separator: " "))
