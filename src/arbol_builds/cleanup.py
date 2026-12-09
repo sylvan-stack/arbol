@@ -286,10 +286,6 @@ def _remove(home: Path, run: Run, mode: str) -> None:
 def _scan(home: Path, excluded: set[Path]) -> tuple[list[Item], float, str | None]:
     known, active = workspaces.snapshot(home)
     indexed = {run.path: run for run in known if run.kind == WORKSPACE or run.parents is not None}
-    legacy, activity = workspaces.legacy_snapshot(home)
-    active = max(active, activity)
-    for run in legacy:
-        indexed.setdefault(run.path, run)
     now = time.time()
     error = None
     inv = None
@@ -358,8 +354,6 @@ def _sweep(home: Path, dry_run: bool, detail: bool) -> dict[str, Any]:
             except BlockingIOError:
                 return {'mode': 'busy'}
             with workspaces.database(home) as db:
-                workspaces.import_legacy(db, home)
-                db.commit()
                 _settle_abandoned(home, db)
         items, active, error = _scan(home, set())
         now = time.time()

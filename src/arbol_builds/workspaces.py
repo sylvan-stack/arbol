@@ -2,7 +2,6 @@
 
 import hashlib
 import json
-import math
 import os
 import re
 import sqlite3
@@ -19,8 +18,8 @@ from arbol_installation.paths import BUILDS_TOOL, build_workspaces, tool_state
 
 from .config import component_name
 
-WORKSPACE, CANDIDATE, FORESTER, RELEASED = "workspace", "candidate", "forester", "released"
-LEASES = {WORKSPACE: "use.lock", CANDIDATE: "use.lock", FORESTER: ".forester-lease"}
+WORKSPACE, CANDIDATE, RELEASED = "workspace", "candidate", "released"
+LEASES = {WORKSPACE: "use.lock", CANDIDATE: "use.lock"}
 RUN_ID = re.compile(r"[0-9a-f]{32}")
 RELEASED_QUEUE = ".arbol-released"
 MAX_HOLD_MINUTES = 60
@@ -207,16 +206,15 @@ def verify(home: Path, run: Run) -> os.stat_result:
         if run.path.parent != home / 'Builds' / RELEASED_QUEUE or not RUN_ID.fullmatch(run.path.name):
             raise ValueError('not a released path')
         private(run.path.parent)
-    elif run.kind != FORESTER or not _legacy_path(home, run.path):
+    else:
         raise ValueError('not a tracked Build output path')
     if not run.parents or run.identity is None:
         raise ValueError('the registration of this Build output is incomplete')
     _parents(home, run.path)  # Refuses a parent that is linked, foreign or writable by others.
     info = run.path.lstat()
-    directory = stat.S_ISDIR(info.st_mode)
     if (info.st_uid != os.getuid() or run.path.resolve(strict=True) != run.path
             or info.st_dev != run.path.parent.stat().st_dev or info.st_mode & 0o022
-            or (not directory and not (run.kind == FORESTER and stat.S_ISREG(info.st_mode)))):
+            or not stat.S_ISDIR(info.st_mode)):
         raise ValueError('not the registered physical Build output')
     if run.kind == WORKSPACE:
         private(run.path)
@@ -288,7 +286,6 @@ def hold(home: Path, path: Path, minutes: int) -> Run:
         raise ValueError('Choose a total retention of 5 to 60 minutes from completion.')
     with database(home) as db:
         db.execute('BEGIN IMMEDIATE')
-        import_legacy(db, home)
         rows = runs(db, path)
         if not rows:
             raise ValueError(f'No registered disposable Build run at {path}')
@@ -296,55 +293,6 @@ def hold(home: Path, path: Path, minutes: int) -> Run:
         db.execute('UPDATE runs SET hold_minutes=MAX(COALESCE(hold_minutes,0),?) WHERE path=?', (minutes, str(path)))
         mark_activity(db)
         return runs(db, path)[0]
-
-
-def _legacy_path(home: Path, path: Path) -> bool:
-    root = home / 'Builds'
-    parts = path.relative_to(root).parts if path.is_relative_to(root) else ()
-    return (len(parts) >= 2 and parts[0].casefold() != 'registries' and not any(p.startswith('.') for p in parts)
-            and (parts[0].casefold() != 'sylvan-stack' or len(parts) >= 3))
-
-
-def legacy_snapshot(home: Path) -> tuple[list[Run], float]:
-    """Only Forester's independently recorded physical identities, never a directory-name scan."""
-    found: list[Run] = []
-    with _reader(home, tool_state('forester', home) / 'builds/tracking.sqlite3') as db:
-        if db is None:
-            return found, 0
-        activity = db.execute('SELECT MAX(moment) FROM (SELECT touched AS moment FROM activity UNION ALL '
-                              'SELECT MAX(captured) FROM pending UNION ALL SELECT MAX(finished) FROM outputs)').fetchone()[0] or 0
-        for name, ino, birth, finished, minutes in db.execute(
-                'SELECT path,inode,birth,finished,minutes FROM outputs'):
-            if not isinstance(name, str) or not _legacy_path(home, path := Path(name)):
-                continue
-            if (not isinstance(minutes, int) or not 5 <= minutes <= MAX_HOLD_MINUTES
-                    or not isinstance(finished, (int, float)) or not math.isfinite(finished)):
-                continue
-            try:
-                run = Run(path, FORESTER, path.parent.name, (ino, birth), birth / 1e9, finished, 'unarchived',
-                          minutes, _parents(home, path))
-                verify(home, run)
-            except (OSError, TypeError, ValueError):
-                continue
-            found.append(run)
-    if not isinstance(activity, (float, int)) or not math.isfinite(activity):
-        raise ValueError('Unverified Forester activity clock.')
-    return found, activity
-
-
-def legacy(home: Path) -> list[Run]:
-    return legacy_snapshot(home)[0]
-
-
-def import_legacy(db: sqlite3.Connection, home: Path) -> None:
-    for run in legacy(home):
-        existing = runs(db, run.path)
-        if existing and existing[0].kind != WORKSPACE and existing[0].parents is None:
-            # Supersede an old name-only import exclusively with independently proven identity.
-            forget(db, existing[0])
-            existing = []
-        if not existing:
-            _insert(db, run)
 
 
 def file_digest(path: Path) -> str:

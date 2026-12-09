@@ -96,7 +96,7 @@ Save the input JSON inventory in an owner-only operator directory outside Git.
 ```
 
 Use `current` for a single-database release and omit the legacy Root record.
-Add the selected Drivers, Browser, classifier and every applicable Trunk.
+Add the selected Drivers, classifier and every applicable Trunk.
 Supply `checkout` on a Build entry if the Git commit is available in a
 relocated checkout. For a Trunk, point that field to its component directory,
 such as `trunks/steady`, within the checkout.
@@ -121,9 +121,7 @@ preserves the source archives, locked inputs, Build configuration and referenced
 recovery files. It checks every committed gate result in the selected Build
 record. For sealed packages it verifies the physical payload, its descriptor
 and the exact Git tree. Pi package metadata binds the interpreter to
-its source pin. Browser capture verifies the signed host, its launcher and the
-published source admission, then retains the pinned stock Electron and Native
-qualification inputs. Node must be available for Browser capture. Unresolved
+its source pin. Unresolved
 required inputs refuse publication. Legacy release
 records retain the exact packaged Root Contract SQL as `root-contract.sql`
 after checking it against `contractLayoutSha256`. Use the recorded signed App
@@ -143,11 +141,7 @@ git -C "$checkout" archive --format=tar --output="$comparison_tar" "$source_comm
 cmp "$comparison_tar" "$saved/source.tar"
 ```
 
-Use the saved inputs and the recorded SDK, compiler and signer for Browser.
-Restore its pinned prerequisite bytes to the physical paths named in the
-committed recipe and its input manifests in the controlled recovery workspace.
-Use normal independent source admission when the published Forester admission
-has advanced. Keep provider credentials in their original stores.
+Keep provider credentials in their original stores.
 
 For a current installation, with the authoritative maintenance session still
 held by the runtime, capture one named database:

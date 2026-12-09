@@ -20,7 +20,6 @@ from . import workspaces
 
 DIRECTORY = "arbol-candidates"
 RUN_NAME = re.compile(r"candidate-[a-z0-9_]{8}")
-LEGACY_NAME = re.compile(r"forester-[a-z0-9_]{8}")
 LEASE = "use.lock"
 
 
@@ -31,8 +30,8 @@ def private_directory(path: Path) -> None:
         raise ValueError(f"Expected a private Arbol Build directory: {path}")
 
 
-def managed_run(run: Path, component: str, home: Path) -> bool:
-    """Return whether a physically validated run carries Arbol's own lease, in a workspace or the earlier layout."""
+def managed_run(run: Path, component: str, home: Path) -> None:
+    """Refuse a run that is neither a registered workspace of the component nor a candidate run of the earlier layout."""
     root = home / "Builds"
     slug = component.replace("/", "-")
     record = workspaces.registered(home, run)
@@ -40,13 +39,10 @@ def managed_run(run: Path, component: str, home: Path) -> bool:
         if record.component != component:
             raise ValueError("The managed run belongs to another component.")
         private_directory(run)
-        return True
-    owned = run.parent == root / DIRECTORY / slug and RUN_NAME.fullmatch(run.name) is not None
-    legacy = run.parent == root / "sylvan-stack" / slug and LEGACY_NAME.fullmatch(run.name) is not None
-    if not (owned or legacy):
+        return
+    if run.parent != root / DIRECTORY / slug or RUN_NAME.fullmatch(run.name) is None:
         raise ValueError("Expected a managed Arbol candidate run.")
     private_directory(run)
-    return owned
 
 
 def allocate_run(home: Path, component: str) -> Path:
@@ -87,15 +83,14 @@ def candidate_runs(home: Path, component: str) -> list[Path]:
 
 
 @contextmanager
-def run_lock(path: Path, *, shared: bool = False) -> Iterator[int]:
+def run_lock(path: Path) -> Iterator[int]:
     fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     try:
         info = os.fstat(fd)
         if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid()
                 or info.st_nlink != 1 or stat.S_IMODE(info.st_mode) != 0o600):
             raise ValueError(f"Invalid Arbol Build lease: {path}")
-        mode = fcntl.LOCK_SH if shared else fcntl.LOCK_EX
-        fcntl.flock(fd, mode | fcntl.LOCK_NB)
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
         yield fd
     finally:
         os.close(fd)
@@ -103,9 +98,8 @@ def run_lock(path: Path, *, shared: bool = False) -> Iterator[int]:
 
 @contextmanager
 def candidate_lease(run: Path, component: str, home: Path, *, building: bool = False) -> Iterator[int]:
-    owned = managed_run(run, component, home)
-    name = LEASE if owned else ".forester-lease"
-    with run_lock(run / name, shared=not owned) as lease:
+    managed_run(run, component, home)
+    with run_lock(run / LEASE) as lease:
         record = workspaces.registered(home, run)
         if building and record is not None and record.finished is not None:
             raise ValueError("A completed workspace cannot be reused for a new build.")
@@ -119,7 +113,7 @@ def promotion_run(folder: Path, home: Path) -> Path:
         run = registry.parent
         if workspaces.registered(home, run) is not None:
             return run
-        if run.parent.parent in (home / "Builds" / DIRECTORY, home / "Builds" / "sylvan-stack"):
+        if run.parent.parent == home / "Builds" / DIRECTORY:
             return run
     raise ValueError("Expected a numbered Build inside a managed Arbol candidate run.")
 

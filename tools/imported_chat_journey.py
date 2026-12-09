@@ -25,10 +25,8 @@ def require(condition: object, observation: str) -> None:
 
 
 def checked_package(package: Path) -> tuple[str, str]:
-    temporary = (Path.home() / "Builds/sylvan-stack/arbol").resolve(strict=True)
-    relative = package.relative_to(temporary)
-    require(len(relative.parts) == 4 and relative.parts[0].startswith("forester-")
-            and relative.parts[1:3] == ("registry", "arbol"), "Use a private Forester Backend Build.")
+    require(package.parent.name == "arbol" and package.parent.parent.name == "registry",
+            "Use a candidate Backend Build.")
     record = json.loads((package / "build.json").read_bytes())
     require(record["status"] == "working" and record["component"] == "arbol"
             and record["build"] == package.name and record["installationLayout"] == 2
