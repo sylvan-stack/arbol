@@ -175,7 +175,7 @@ def test_free_default(home: Path) -> bool:
         for key, entry in profile.items()
     ):
         return True
-    flags = {key: entry["enabled"] for key, entry in profile.items()}
+    flags: dict[str, bool] = {key: entry["enabled"] for key, entry in profile.items()}
     return flags.get(f"{BUILDS_GROUP}__group_override", flags.get(f"{BUILDS_GROUP}__limit_promotion_tests", True))
 
 
