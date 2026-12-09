@@ -31,6 +31,7 @@ any resulting divergence.
 
 Run the checks needed to verify the requested implementation or release in the same task.
 Choose focused cases from [TESTS.md](TESTS.md) and [MID_TIER.md](MID_TIER.md).
+For test authoring, read the current Arbol guidance with `forester instructions test-authoring`.
 An Exchange writer release uses the installed payloads, writer interlock and recovery
 procedure. The agent can perform the release and verify the resulting Exchanges directly.
 

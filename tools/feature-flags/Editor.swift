@@ -162,7 +162,13 @@ private struct RestrictionGroup: Identifiable {
               detail: "Keeps extra testing, review, and qualification outside the delivery order. Applies at Steady Intake, in Forester Cue Cards, and in forester instructions.",
               fallback: { true }),
         .init(id: systemInstructionsKey + "__require_delegation_request", label: "Require authorization to delegate",
-              detail: "Adds the delegation authorization instruction at Steady Intake and in Forester-managed native prompts.", fallback: { true })
+              detail: "Adds the delegation authorization instruction at Steady Intake and in Forester-managed native prompts.", fallback: { true }),
+        .init(id: systemInstructionsKey + "__require_reported_test_bug", label: "Require an owner-reported bug for retained tests",
+              detail: "Requires a specific bug the owner found and reported before keeping a regression test.", fallback: { true }),
+        .init(id: systemInstructionsKey + "__limit_unit_diagnostics", label: "Limit diagnostics to focused temporary unit tests",
+              detail: "Keeps unit diagnostics focused on the implementation issue and discards temporary source.", fallback: { true }),
+        .init(id: systemInstructionsKey + "__exclude_integration_and_mocks", label: "Exclude integration tests and mocks",
+              detail: "Keeps integration tests and mocks outside implementation Beats.", fallback: { true })
     ])
 
     private static let gitIdentityKey = "agent_policy__git_identity"
