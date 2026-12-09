@@ -1,4 +1,4 @@
-"""Launcher-only child calls; timed-out mutations and Driver gate reads remain tracked, never killed."""
+"""Launcher-only child calls; timed-out mutations and Driver account reads remain tracked, never killed."""
 
 from __future__ import annotations
 
@@ -331,5 +331,5 @@ class Programs:
             if child.process.poll() is None:
                 # Reap the detached manager eventually without holding shutdown or logging Popen warnings.
                 threading.Thread(target=child.process.wait, daemon=True).start()
-        # Never signal an unresolved start/stop/settle or a Driver gate read, and never wait for it here.
+        # Never signal an unresolved start/stop/settle or a Driver account read, and never wait for it here.
         self.running.clear()
