@@ -17,7 +17,6 @@ from arbol_radar.tick import Ticker
 
 from .accounts import Accounts
 from .bridge import MAX_LINE, Connection, Registry
-from .browser_bridge import BrowserBridge
 from .chats import Chats
 from .controls import Controls
 from .database import Database
@@ -57,8 +56,6 @@ class Backend:
         self.accounts = Accounts(self.programs, self.chats.catalogues, self.registry,
                                  lambda: ((self.database.parameters or {}).get("password", ""),),
                                  database=self.database)
-        self.browser_registry = Registry()
-        self.browser = BrowserBridge(self.accounts, self.database, self.browser_registry)
         self.drafts = Drafts(self.chats, self.registry)
         self.dispatch = Dispatch(identity, self.programs, self.chats, self.drafts, self.registry, self.settings)
         self.listings = Listings(self.programs, self.database)
@@ -138,7 +135,6 @@ class Backend:
         loop = asyncio.get_running_loop()
         private_directory(self.identity.folder)
         lifetime = Lifetime(self.identity.folder)
-        browser_lifetime = Lifetime(self.identity.folder, "seqoya")
         listening = lifetime.acquire()
         self.installation.maintenance = self.database.observe_maintenance()
         servers: list[asyncio.Server] = []
@@ -170,11 +166,6 @@ class Backend:
             servers.append(await asyncio.start_unix_server(
                 partial(connected, registry=self.registry), sock=listening, cleanup_socket=False, limit=MAX_LINE - 1,
             ))
-            if not self.identity.fixture:
-                servers.append(await asyncio.start_unix_server(
-                    partial(connected, registry=self.browser_registry), sock=browser_lifetime.acquire(),
-                    cleanup_socket=False, limit=MAX_LINE - 1,
-                ))
             print(
                 json.dumps(
                     backend_ready(self.identity, os.getpid(), self.identity.build),
@@ -211,7 +202,6 @@ class Backend:
                 await asyncio.gather(*self.tasks, return_exceptions=True)
             for server in servers:
                 await server.wait_closed()
-            browser_lifetime.close()
             await self.recovery.close()
             await self.measurements.close()
             await self.stuck.close()

@@ -30,7 +30,7 @@ from .driver_admission import (
 from .driver_payload import SUBTREE, Payload, _file_hash, _private_registration, contained, load, pin_payloads
 from .launcher import json_line, layout_fits, valid_record, write_all
 from .mutation import with_mutation_lock
-from .service import browser_production_high_water
+from .service import stable_high_water
 
 REGISTRATION_COMPONENTS = ("arbol", *COMPONENTS)
 REGISTRATION_RECORD = "driver-registration.json"
@@ -198,7 +198,7 @@ def _register(folders: list[Path], registry: Path, check_candidate: CandidateChe
         parent = registry / component
         target = parent / build
         image = build_payload_directory(registry, component, build)
-        high_water = browser_production_high_water(str(parent / ".stable-high-water"))
+        high_water = stable_high_water(str(parent / ".stable-high-water"))
         number = int(build, 16)
         if number > high_water or (number != high_water and not (resuming or is_complete)):
             raise ValueError(f"{component}@{build} is not the current reserved stable Build.")

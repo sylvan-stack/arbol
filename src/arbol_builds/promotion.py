@@ -31,7 +31,6 @@ from .config import (
     NativeBundle,
     bundle_info,
     check_stable_driver_format,
-    default_repository,
     description,
     load_json,
     native_bundles,
@@ -45,11 +44,10 @@ from .service import (
     Stop,
     _keep_driver_gate,
     atomic_write,
-    browser_production_high_water,
+    stable_high_water,
     check_stable_source,
     command,
     driver_route_bytes,
-    installed_browser_selection,
     now,
     publish_driver_route,
     reserve_numbered_folder,
@@ -57,7 +55,6 @@ from .service import (
     shebang,
 )
 
-BROWSER = "arbol-browser"
 LEGACY_EXCHANGE_ROUTE = "arbol-exchanges"
 LEGACY_EXCHANGE_ENTRY = "bin/arbol-exchanges"
 # The legacy Build gates also exercise external processes, database fixtures, or
@@ -115,7 +112,7 @@ def allocate_candidate(paths: Locations, component: str) -> tuple[str, str]:
     def reserve() -> str:
         counter = str(root / ".stable-high-water")
         installed = native_number(Path.home(), component) if component in NATIVE_APPLICATIONS else 0
-        previous = max(installed, browser_production_high_water(counter))
+        previous = max(installed, stable_high_water(counter))
         placeholder, build = reserve_numbered_folder(str(root), previous, counter)
         Path(placeholder).rmdir()
         return build
@@ -134,12 +131,10 @@ def check_candidate(folder: Path) -> tuple[Record, Record, Path]:
     record = load_json(str(folder / "build.json"))
     component = record.get("component")
     build = record.get("build")
-    if (component not in {*LEGACY_UNITS, BROWSER} or build != folder.name
+    if (component not in LEGACY_UNITS or build != folder.name
             or re.fullmatch(r"[1-9a-f][0-9a-f]{0,15}", folder.name) is None
             or record.get("status") != "working" or record.get("stableCandidate") is not True):
         raise ValueError("Rebuild this component to prepare a numbered stable candidate.")
-    if component == BROWSER and not record.get("productionRelease"):
-        raise ValueError("Arbol Browser needs a signed production candidate.")
     registry = folder.parents[len(component.split("/"))]
     managed_run(registry.parent, component, Path.home())
     if registry.name != "registry" or folder != registry / component / build:
@@ -528,38 +523,6 @@ def install_app(home: Path, folder: Path, target: Path, record: Record, *, resto
         return previously_open
 
 
-def install_browser(home: Path, folder: Path, target: Path, record: Record, *, policy_repo: Path | None = None) -> None:
-    from .browser_rollback import archive_launcher
-
-    release = folder.parents[2] / f"release-{record['build']}"
-    receipt = release / "signed-release.json"
-    image = release / "ArbolBrowser.dmg"
-    production = record["productionRelease"]
-    for key, artifact in (("receipt", receipt), ("image", image)):
-        with artifact.open("rb") as stream:
-            digest = hashlib.file_digest(stream, "sha256").hexdigest()
-        if str(artifact) != production[key] or digest != production[key + "Sha256"]:
-            raise ValueError(f"The Browser signed {key} differs from the candidate Build record.")
-    with tempfile.TemporaryDirectory(prefix=".promotion-", dir=target.parent) as directory:
-        staged_record = Path(directory) / "record"
-        stage_record(staged_record, folder, record)
-        # The installer follows the current local delivery policy. The image is
-        # pinned independently by the reviewed candidate and its signed receipt.
-        repo = policy_repo if policy_repo is not None else Path(default_repository(BROWSER))
-        archive_launcher(home)
-        action = 'install-compatible' if policy_repo is not None and installed_browser_selection(home) else 'install'
-        subprocess.run(["node", repo / "scripts/install-release.mjs", action, "--image", image,
-                        "--signed-receipt", receipt], cwd=repo, check=True)
-        selection = installed_browser_selection(home)
-        if (selection is None or selection['build'] != record['build'] or
-                selection['imageSha256'] != production['imageSha256']):
-            raise ValueError('The Browser installer did not select the exact signed image.')
-        if 'installedAt' in record:
-            record['installedAt'] = now()
-            save_unlocked(str(staged_record), record)
-        staged_record.rename(target)
-
-
 def promote(folder: Path, *, show_builder: bool = False, unit_tests: bool = False) -> Record:
     folder = folder.expanduser().absolute()
     home = Path.home()
@@ -612,8 +575,6 @@ def _promote(home: Path, folder: Path, *, show_builder: bool, unit_tests: bool) 
                 print(f"Installing stable Build {build}…", flush=True)
                 if component in NATIVE_APPLICATIONS:
                     closed = install_app(home, folder, target, record)
-                elif component == BROWSER:
-                    install_browser(home, folder, target, record)
                 else:
                     install_tools(home, folder, target, record)
             try:

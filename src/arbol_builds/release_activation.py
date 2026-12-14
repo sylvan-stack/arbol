@@ -6,11 +6,11 @@ import subprocess
 import time
 from pathlib import Path
 
-from arbol_installation.paths import browser_support, build_registry
+from arbol_installation.paths import build_registry
 
 from .config import NATIVE_APPLICATIONS, bundle_info, native_bundles
+from .launcher import RELEASE_BUILD_PATTERN
 from .promotion import stable_lock, verify_native
-from .service import browser_release_number
 
 # csops returns the hash of the code actually mapped into this process, not that of the
 # (possibly replaced) executable at its path. Keep the NSRunningApplication object through quit.
@@ -114,7 +114,8 @@ def native_rows(home: Path, component: str, target: str) -> list[dict]:
 
 def activate(home: Path, component: str, target: str, instance: str, running: str, *, update_catalog: bool = True) -> dict:
     from .stable_catalog import installed_number, refresh
-    if component not in NATIVE_APPLICATIONS or not all(browser_release_number(b) for b in (target, running)):
+    if component not in NATIVE_APPLICATIONS or not all(
+            isinstance(build, str) and RELEASE_BUILD_PATTERN.fullmatch(build) for build in (target, running)):
         raise ValueError('Only exact native application instances support interactive restart.')
     with stable_lock(home, component):
         if installed_number(home, component) != target or not any(r['instance'] == instance and r['runningBuild'] == running
@@ -140,31 +141,6 @@ def activate(home: Path, component: str, target: str, instance: str, running: st
     if update_catalog:
         refresh(home)
     return {'component': component, 'instance': instance, 'replacement': replacement, 'build': target, 'status': 'reopened'}
-
-
-def browser_rows(home: Path, target: str) -> list[dict]:
-    # One row per process with a shared release-use lock, not one row per installed image.
-    support = browser_support(home)
-    guards = {str(p): p.name for p in (support / 'uses').glob('*') if browser_release_number(p.name) and p.name != target}
-    if not guards:
-        return []
-    result = subprocess.run(['/usr/sbin/lsof', '-nP', '-Fpfln', '--', *guards], capture_output=True, text=True, timeout=10)
-    if result.returncode not in (0, 1):
-        raise ValueError('Cannot inspect running Browser release guards.')
-    holders = set()
-    pid = lock = ''
-    for field in result.stdout.splitlines():
-        if field.startswith('p'):
-            pid, lock = field[1:], ''
-        elif field.startswith('f'):
-            lock = ''
-        elif field.startswith('l'):
-            lock = field[1:]
-        elif field.startswith('n') and lock in ('R', 'r') and field[1:] in guards and pid.isdecimal():
-            holders.add((pid, guards[field[1:]]))
-    return [row('arbol-browser', f'guard:{build}:{pid}', build, target, 'Earlier signed Browser image is in use.',
-                'Finish the Browser session normally. Its next launch uses the selected image.', False)
-            for pid, build in sorted(holders)]
 
 
 def driver_rows(home: Path, component: str, running: str, target: str) -> list[dict]:
@@ -196,7 +172,8 @@ def _driver_binding(home: Path, component: str, running: str, target: str) -> No
     from .component_release import registered_selection
     from .driver_admission import COMPONENTS, fresh_install
 
-    if component not in COMPONENTS or not all(browser_release_number(b) for b in (target, running)):
+    if component not in COMPONENTS or not all(
+            isinstance(build, str) and RELEASE_BUILD_PATTERN.fullmatch(build) for build in (target, running)):
         raise ValueError('Expected exact Driver and numbered releases.')
     registry = build_registry(home)
     current = fresh_install(registry)

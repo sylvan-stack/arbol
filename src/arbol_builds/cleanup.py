@@ -15,7 +15,7 @@ from pathlib import Path
 from unicodedata import normalize
 
 from arbol_installation.build_output import contains_path, directory
-from arbol_installation.paths import BUILDS_TOOL, browser_support, launcher_directory, legacy_launchers, tool_state
+from arbol_installation.paths import BUILDS_TOOL, launcher_directory, legacy_launchers, tool_state
 
 from . import workspaces
 from .workspaces import RELEASED, WORKSPACE, Run
@@ -101,33 +101,6 @@ class Inventory:
                             if len(data) > 1024 * 1024:
                                 raise ValueError('installed launcher inventory incomplete')
                             references.append(os.fsdecode(data))
-        if os.path.lexists(browser_support(home) / 'install-transaction.json'):
-            raise ValueError('outstanding Browser installation transaction')
-        profiles = home / '.arbol/browser/profiles'
-        if os.path.lexists(profiles.parent):
-            from .service import browser_document, browser_file, browser_lock, browser_private_directory
-            from .unused import _profile_claims
-            browser_private_directory(profiles)
-            with browser_lock(profiles.parent / 'registry.lock', shared=True):
-                for profile in profiles.iterdir():
-                    if re.fullmatch(r'\.deleting-[0-9a-f]{32}', profile.name):
-                        browser_private_directory(profile)
-                        if [item.name for item in profile.iterdir()] == ['owner.lock']:
-                            with browser_file(profile / 'owner.lock'):
-                                continue  # The same lock-only tombstone accepted by installed Build pruning.
-                    if not re.fullmatch(r'[a-z](?:[a-z0-9-]{0,62}[a-z0-9])?', profile.name):
-                        raise ValueError('unfinished Browser profile transaction')
-                    with browser_lock(profile / 'owner.lock', shared=True):
-                        metadata, _ = browser_document(profile / 'profile.json')
-                        instance = metadata.get('instance')
-                        if metadata.get('id') != profile.name or not isinstance(instance, str):
-                            raise ValueError('invalid Browser profile identity')
-                        for claim in _profile_claims(home, profile, instance):
-                            for key in ('buildRoot', 'buildGuard'):
-                                path = claim.get(key)
-                                if not isinstance(path, str) or not Path(path).is_absolute():
-                                    raise ValueError('unverified Browser Build reference')
-                                self.paths.add(Path(path).resolve())
         self.references = _key('\n'.join(references))
 
     def uses(self, path: Path) -> bool:

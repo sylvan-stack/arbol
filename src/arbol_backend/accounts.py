@@ -4,9 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
-from collections.abc import AsyncIterator, Awaitable, Callable
-from contextlib import asynccontextmanager
-from dataclasses import dataclass
+from collections.abc import Callable
 from functools import partial
 from typing import Any
 
@@ -15,13 +13,11 @@ from .allowance_start import pending_window, start_window
 from .bridge import MAX_LINE, Error, Params, Registry, driver_id, encode
 from .database import Database
 from .dispatch import Forwarded
-from .driver_identity import CapturedProof, DriverIdentity
 from .metadata import iso
 from .migration import message
 from .model import Refused
 from .process import Programs
 from .proxy_usage import ProxyUsage
-from .subscription_identity import SubscriptionIdentities, SubscriptionIdentity, SubscriptionProof
 from .validation import Catalogues
 
 TOTAL = 25.0
@@ -43,21 +39,12 @@ ACTIVITY = """
 """
 
 
-@dataclass(frozen=True)
-class BrowserReplacement:
-    installation: str
-    previous: str | None
-    captured: CapturedProof
-
-
 class Accounts:
     def __init__(self, programs: Programs, catalogues: Catalogues, registry: Registry,
                  secrets: Callable[[], tuple[str, ...]], *, total: float = TOTAL, capacity: int = CAPACITY,
                  database: Database | None = None) -> None:
         self.programs, self.catalogues, self.secrets = programs, catalogues, secrets
         self.database = database
-        self.identities = SubscriptionIdentities(database) if database is not None else None
-        self.driver_identity = DriverIdentity(programs.identity)
         self.total, self.capacity = total, asyncio.Semaphore(capacity)
         self.raws: dict[str, asyncio.Task[list[Any] | Error]] = {}
         self.actions: dict[tuple[str, str, str], asyncio.Task[Params | Error]] = {}
@@ -73,98 +60,6 @@ class Accounts:
         registry.method("accounts.startWindow", self.start_window, self.window_target)
         if database is not None:
             registry.method("accounts.activity", self.activity, self.target)
-
-    def identity_authority(self) -> SubscriptionIdentities:
-        if self.identities is None:
-            raise Refused("database_unavailable", "Subscription browser binding requires the installation database.")
-        return self.identities
-
-    async def browser_slot(self, driver: str, subscription: str) -> Params:
-        """Validate a current catalogue slot without promoting it to identity.
-
-        A failed list propagates before any identity write. Relabel/sign-out,
-        disappearing launchers and catalogue-cache eviction are not removals.
-        """
-        driver_id(driver, set(self.scan()))
-        public = Public(self.secrets())
-        subscription = public.id(subscription)
-        rows = await self.raw(driver)
-        selected = [row for row in rows if public.subscription_slot(row) == subscription]
-        if len(selected) != 1:
-            raise Refused("needs_rebind", "The current Subscription cannot be established.")
-        return public.subscription(selected[0])
-
-    @asynccontextmanager
-    async def browser_identity_request(
-        self, driver: str, subscription: str, *, confirm_before_lookup: bool = True,
-        expected_proof: SubscriptionProof | None = None,
-    ) -> AsyncIterator[tuple[SubscriptionIdentity, Callable[[], Awaitable[None]], bool]]:
-        """Verify a fresh proof before admitting the binding and again before returning its result."""
-        authority = self.identity_authority()
-        await self.browser_slot(driver, subscription)
-        async with authority.database.browser_authority():
-            captured = None
-            if expected_proof is not None and (expected_proof.driver, expected_proof.native_id) == (driver, subscription):
-                try:
-                    captured = await self.driver_identity.capture_expected(
-                        expected_proof, retry_transient=not confirm_before_lookup)
-                except Refused as error:
-                    if error.code not in {"browser_unavailable", "needs_rebind"}:
-                        raise
-                    # See a changed lifetime through the normal observation path.
-            matched_expected = captured is not None
-            if captured is None:
-                captured = await self.driver_identity.capture(driver, subscription)
-            selected = await authority.observe(captured.proof)
-            verify = partial(self.driver_identity.expect, captured)
-            if confirm_before_lookup:
-                await verify()
-            yield selected, verify, matched_expected
-            await self.driver_identity.expect(
-                captured, retry_transient=matched_expected and not confirm_before_lookup)
-
-    async def browser_identity(self, driver: str, subscription: str) -> SubscriptionIdentity:
-        async with self.browser_identity_request(driver, subscription) as (selected, _, _):
-            return selected
-
-    async def prepare_browser_rebind(self, driver: str, subscription: str) -> BrowserReplacement:
-        authority = self.identity_authority()
-        await self.browser_slot(driver, subscription)
-        async with authority.database.browser_authority():
-            captured = await self.driver_identity.capture(driver, subscription)
-            async with authority.transaction() as (session, installation):
-                current = await authority.current(session, installation, driver, subscription)
-            await self.driver_identity.expect(captured)
-            return BrowserReplacement(installation, current.incarnation if current else None, captured)
-
-    @asynccontextmanager
-    async def rebind_browser_identity(
-        self, driver: str, subscription: str, *, replacement: BrowserReplacement,
-    ) -> AsyncIterator[tuple[SubscriptionIdentity, Callable[[], Awaitable[None]]]]:
-        """Replace the exact confirmed selection with a fresh, proved lifetime."""
-        authority = self.identity_authority()
-        await self.browser_slot(driver, subscription)
-        async with authority.database.browser_authority():
-            captured = await self.driver_identity.capture(driver, subscription)
-            if captured != replacement.captured:
-                raise Refused("needs_rebind", "The selected Subscription proof changed before confirmation.")
-            verify = partial(self.driver_identity.expect, captured)
-            await verify()
-            selected = await authority.rebind(driver, subscription, installation=replacement.installation,
-                                              previous=replacement.previous, confirmed=True, proof=captured.proof)
-            yield selected, verify
-            await verify()
-
-    async def retire_browser_identity(self, driver: str, subscription: str, *, installation: str,
-                                      incarnation: str) -> None:
-        """Only an explicit confirmed removal signal may retire an exact lifetime.
-
-        Current accounts APIs do not expose a removal command. Keep this seam
-        internal until a consuming lifecycle operation supplies that signal.
-        """
-        authority = self.identity_authority()
-        async with authority.database.browser_authority():
-            await authority.retire(driver, subscription, installation=installation, incarnation=incarnation)
 
     def scan(self) -> list[str]:
         drivers = self.programs.find_drivers()

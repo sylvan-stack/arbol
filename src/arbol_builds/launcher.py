@@ -11,7 +11,6 @@ import fcntl
 import json
 import os
 import plistlib
-import pwd
 import re
 import select
 import signal
@@ -19,13 +18,11 @@ import stat
 import sys  # noqa: F401  (the line arbol-builds appends calls sys.exit)
 import time
 from collections.abc import Callable
-from pathlib import Path
 from typing import Any, NamedTuple
 
 from arbol_installation.paths import (
     INSTALLATION_LAYOUT,
     app_bundle,
-    browser_launcher,
     build_payload_directory,
     build_registry,
 )
@@ -34,8 +31,10 @@ type Record = dict[str, Any]
 
 DRIVER_LAUNCHER_MARK = "# arbol-builds Driver gate (DRV-6.21): fixed immutable provider; deploy only."
 
+RETIRED_BROWSER = "arbol-browser"
 COMPONENT_PATTERN = re.compile(r"[a-z][a-z0-9]*(?:-[a-z0-9]+)*")
 BUILD_PATTERN = re.compile(r"[1-9a-f][0-9a-f]*")
+RELEASE_BUILD_PATTERN = re.compile(r"[1-9a-f][0-9a-f]{0,15}")
 # A Trunk is the component arbol-trunk/<code name>; arbol-trunk alone is the folder of the Trunks (RCT-0).
 TRUNKS = "arbol-trunk"
 CODE_NAME = re.compile(r"[a-z][a-z0-9]{0,31}")
@@ -509,6 +508,11 @@ def close_build_use(fd: int | None) -> None:
             pass
 
 
+def require_managed_component(component: str) -> None:
+    if component == RETIRED_BROWSER:
+        raise ValueError("Arbol Browser is no longer managed by arbol-builds.")
+
+
 def launch(registry: str, component: str, args: list[str], *, schema: tuple[int, int] | None = None,
            schema_error: tuple[str, str] | None = None,
            driver_launch: Callable[[str, str, Record, list[str], str, int | None], int] | None = None) -> int:
@@ -520,13 +524,7 @@ def launch(registry: str, component: str, args: list[str], *, schema: tuple[int,
         signal.signal(signal.SIGINT, signal.SIG_DFL)
     use_descriptor: int | None = None
     try:
-        if component == "arbol-browser":
-            home = Path(pwd.getpwuid(os.getuid()).pw_dir)
-            if os.path.abspath(registry) == str(build_registry(home)):
-                stable_entry = str(browser_launcher(home))
-                signal.signal(signal.SIGPIPE, signal.SIG_DFL)
-                signal.signal(signal.SIGXFSZ, signal.SIG_DFL)
-                os.execv(stable_entry, [stable_entry, *args])
+        require_managed_component(component)
         registered = read_records(registry, component)
         records = [record for record in registered if layout_fits(record)]
         if component == "arbol":
@@ -578,15 +576,6 @@ def launch(registry: str, component: str, args: list[str], *, schema: tuple[int,
             if component not in ("arbol-claude-driver", "arbol-codex-driver", "arbol-pi-driver"):
                 raise OSError("Driver admission applies only to the registered Drivers.")
             return driver_launch(registry, component, selected, args, entry, use_descriptor)
-        # Browser-private selection context, never a public command option. Overwrite
-        # a caller copy. Other components retain their exact environment behavior.
-        if component == "arbol-browser":
-            os.environ["ARBOL_BROWSER_SELECTION"] = json.dumps({
-                "format": 1, "build": selected["build"], "explicit": number is not None,
-                "directory": os.path.realpath(os.path.join(registry, component, selected["build"])),
-                "guard": os.path.realpath(os.path.join(registry, component, ".uses", selected["build"])),
-            }, separators=(",", ":"))
-        # execv passes the environment, including the browser-only context above.
         os.execv(entry, [entry, *args])
     except Exception as error:
         try:

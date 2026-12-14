@@ -13,8 +13,6 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from arbol_installation.paths import (
-    browser_launcher,
-    browser_support,
     builds_directory,
     launcher_directory,
     prepare_installation,
@@ -22,19 +20,16 @@ from arbol_installation.paths import (
 )
 
 from .config import NATIVE_APPLICATIONS, bundle_info, native_bundle
-from .launcher import Record, deployment_failures, read_records
+from .launcher import RELEASE_BUILD_PATTERN, RETIRED_BROWSER, Record, deployment_failures, read_records
 from .service import atomic_write, components_in
 
 _NUMBER = re.compile(r"[1-9a-f][0-9a-f]*")
-_BROWSER_NUMBER = re.compile(r"[1-9a-f][0-9a-f]{0,15}")
-_DIGEST = re.compile(r"[0-9a-f]{64}")
 _COMPONENT = re.compile(r"[a-z][a-z0-9-]*(?:/[a-z][a-z0-9-]*)?")
 
 CATALOG_NAME = "stable-builds.json"
 DESCRIPTIONS = {
     "arbol": "Arbol backend and CLI",
     "arbol-app": "Seqoya Lab, Elma Chat and Willo Station",
-    "arbol-browser": "Arbol Browser",
     "arbol-builder-manager": "Arbol Builder Manager",
     "arbol-classifier": "Arbol classifier",
     "arbol-claude-driver": "Claude Driver",
@@ -53,6 +48,8 @@ def _record_name(value: object, pattern: re.Pattern[str]) -> str:
 
 
 def _arbol_installed(home: Path, component: str, payloads: Path) -> str | None:
+    if component == RETIRED_BROWSER:
+        return None
     if component in NATIVE_APPLICATIONS:
         # The first bundle of a native component carries its Build number (BLD-0.34).
         info = bundle_info(native_bundle(home, component))
@@ -93,19 +90,12 @@ def _timestamp(value: str) -> str:
     return time.astimezone(UTC).isoformat().replace("+00:00", "Z")
 
 
-def _entry(
-    component: str, build: str, record: Record, *, receipt: Path | None = None,
-) -> Record:
+def _entry(component: str, build: str, record: Record) -> Record:
     finished = record.get("finishedAt")
-    if isinstance(finished, str):
-        timestamp, basis = _timestamp(finished), "buildCompleted"
-    elif receipt is not None:
-        timestamp = datetime.fromtimestamp(receipt.stat().st_mtime, UTC).isoformat().replace("+00:00", "Z")
-        basis = "installReceipt"
-    else:
+    if not isinstance(finished, str):
         raise ValueError(f"Missing completion time for {component} Build {build}.")
     version = record.get("packageVersion", record.get("version"))
-    entry = {"component": component, "build": build, "timestamp": timestamp, "timestampSource": basis}
+    entry = {"component": component, "build": build, "timestamp": _timestamp(finished), "timestampSource": "buildCompleted"}
     installed = record.get('installedAt')
     if isinstance(installed, str):
         entry['installedAt'] = _timestamp(installed)
@@ -145,11 +135,6 @@ def _description(home: Path, component: str, record: Record) -> str:
 
 
 def installed_number(home: Path, component: str) -> str | None:
-    if component == "arbol-browser":
-        from .service import installed_browser_selection
-
-        selected = installed_browser_selection(home)
-        return selected["build"] if selected is not None else None
     return _arbol_installed(home, component, stable_payloads(home))
 
 
@@ -176,8 +161,6 @@ def _installed(home: Path, registries: Path) -> Iterator[tuple[Record, Record]]:
         if component.startswith(".") or component in active:
             continue
         _record_name(component, _COMPONENT)
-        if component == "arbol-browser":
-            continue
         build = _arbol_installed(home, component, arbol_payloads)
         if build is None:
             continue
@@ -194,28 +177,6 @@ def _installed(home: Path, registries: Path) -> Iterator[tuple[Record, Record]]:
         if record.get("build") != build:
             raise ValueError("The installed Mycel Build record has a different number.")
         yield _entry("mycel", build, record), record
-
-    browser = browser_launcher(home)
-    support = browser_support(home)
-    selection = support / "selected.json"
-    if browser.is_file() and selection.is_file():
-        if (support / "install-transaction.json").exists():
-            raise ValueError("An Arbol Browser installation is in progress.")
-        selected = _read_object(selection)
-        if selected.get("scope") == "rehearsal":
-            return
-        build = _record_name(selected.get("build"), _BROWSER_NUMBER)
-        digest = _record_name(selected.get("imageSha256"), _DIGEST)
-        receipt = support / "releases" / f"{build}.json"
-        record = _read_object(receipt)
-        if record.get("build") != build or record.get("imageSha256") != digest or _read_object(selection) != selected:
-            raise ValueError("The installed Arbol Browser selection and receipt differ.")
-        stable_record = registry_path / 'arbol-browser' / build / 'build.json'
-        if stable_record.exists():
-            stable = _read_object(stable_record)
-            if stable.get('installedAt') and stable.get('productionRelease', {}).get('imageSha256') == digest:
-                record = {**record, 'installedAt': stable['installedAt']}
-        yield _entry("arbol-browser", build, record, receipt=receipt), record
 
 
 def _key(row: Record) -> tuple[str, str]:
@@ -260,18 +221,18 @@ def _refresh(home: Path, registries: Path) -> Path:
         description = rows.get(key, {}).get("description") or _description(home, key[0], record)
         rows[key] = {**entry, "description": description, "current": True}
     arbol_registry = str(registries / "arbol")
-    for component in {key[0] for key in rows if key[0] != "mycel"}:
+    for component in {key[0] for key in rows if key[0] not in ("mycel", RETIRED_BROWSER)}:
         for build, failure in deployment_failures(arbol_registry, component).items():
             if row := rows.get((component, build)):
                 row["deploymentFailure"] = failure
     from .driver_admission import COMPONENTS as drivers
     from .driver_admission import read
-    from .release_activation import browser_rows, driver_rows, native_rows
+    from .release_activation import driver_rows, native_rows
 
     selected = {component: build for (component, build), row in rows.items() if row['current']}
     for component in drivers:
         for path in (registries / 'arbol' / component).glob('*/release-install.json'):
-            build = _record_name(path.parent.name, _BROWSER_NUMBER)
+            build = _record_name(path.parent.name, RELEASE_BUILD_PATTERN)
             receipt = read(path)
             if receipt['component'] != component or receipt['build'] != build:
                 raise ValueError('Driver release receipt identity changed.')
@@ -289,8 +250,6 @@ def _refresh(home: Path, registries: Path) -> Path:
         try:
             if component in NATIVE_APPLICATIONS:
                 restart.extend(native_rows(home, component, build))
-            elif component == 'arbol-browser':
-                restart.extend(browser_rows(home, build))
             elif component in drivers:
                 targets = [b for (c, b), row in rows.items() if c == component and row['activationState'] == 'awaitingSelection']
                 if targets:

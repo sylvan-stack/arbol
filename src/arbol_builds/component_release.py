@@ -17,11 +17,9 @@ from .candidates import allocate_run, archive_build, candidate_lease
 from .config import NATIVE_APPLICATIONS, Locations, component_name, default_repository
 from .driver_admission import COMPONENTS as DRIVERS
 from .promotion import (
-    BROWSER,
     check_candidate,
     check_installed_compatibility,
     install_app,
-    install_browser,
     install_tools,
     stable_lock,
 )
@@ -54,14 +52,14 @@ def register_driver(home: Path, run: Path, folder: Path, component: str, build: 
 def registered_selection(registry: Path, current: dict, target: tuple[str, str]) -> dict:
     from .driver_admission import canonical, read, sha256
     from .driver_payload import registered
-    from .service import browser_production_high_water
+    from .service import stable_high_water
 
     name, build = target
     receipt = read(registry / name / build / 'release-install.json')
     payload = registered(registry, name, build)
     if (receipt['beforeSha256'] != sha256(canonical(current)) or receipt['component'] != name or
             receipt['build'] != build or receipt['payloadSha256'] != payload.digest or
-            int(build, 16) != browser_production_high_water(str(registry / name / '.stable-high-water'))):
+            int(build, 16) != stable_high_water(str(registry / name / '.stable-high-water'))):
         raise ValueError('Driver release or its installed cohort changed. Rebuild before selection.')
     check_stable_source(Path.home(), name, receipt['sourceCommit'])
     return {name: payload}
@@ -123,7 +121,7 @@ def release(component: str, values: dict[str, str]) -> dict:
 
     from .promotion import LEGACY_UNITS
     component_name(component)
-    if component not in {*LEGACY_UNITS, BROWSER}:
+    if component not in LEGACY_UNITS:
         raise ValueError('This component has no immutable release recipe.')
     home = Path.home()
     directory = prepare_private(build_registry(home) / component, home)
@@ -195,9 +193,6 @@ def prevent_regression(home: Path, component: str, repository: Path, commit: str
         if path.exists():
             record = json.loads(path.read_text())
             commits.add(record['source']['commit'])
-        elif component == BROWSER:
-            from .service import browser_release_receipt
-            commits.add(browser_release_receipt(home, number)['source'])
         else:
             raise ValueError('Cannot prove ancestry of the selected stable release.')
     for previous in commits:
@@ -213,7 +208,6 @@ def checkout_commit(destination: Path, source: Path, commit: str) -> None:
 
 
 def _release(home: Path, component: str, values: dict[str, str]) -> dict:
-    from .cli import browser_reviewed_commit
     canonical = Path(default_repository(component)).resolve(strict=True)
     source = Path(values.get('--repo', canonical)).expanduser().resolve(strict=True)
     root = Path(git(source, 'rev-parse', '--show-toplevel'))
@@ -226,16 +220,6 @@ def _release(home: Path, component: str, values: dict[str, str]) -> dict:
     commit = values.get('--commit', tip)
     if not re.fullmatch('[0-9a-f]{40}', commit):
         raise ValueError('An exact merged commit is required.')
-    review = values.get('--browser-release')
-    if component == BROWSER:
-        published_review = published_tip(home / 'Artifacts/forester')
-        review = review or published_review
-        approved = browser_reviewed_commit(home, review)
-        commit = values.get('--commit', approved)
-        if approved != commit:
-            raise ValueError('The published Browser review does not authorize this release revision.')
-    elif review:
-        raise ValueError('--browser-release requires arbol-browser.')
     subprocess.run(['/usr/bin/git', '-C', canonical, 'merge-base', '--is-ancestor', commit, tip], check=True)
     check_stable_source(home, component, commit)
     prevent_regression(home, component, canonical, commit)
@@ -253,7 +237,7 @@ def _release(home: Path, component: str, values: dict[str, str]) -> dict:
         paths = Locations(str(run / 'registry'), str(run / 'bin'), str(checkout / prefix))
         previous = {sig: signal.signal(sig, lambda *_: stop.request()) for sig in (signal.SIGINT, signal.SIGTERM)}
         try:
-            record = build_component(component, paths, stop, stable_candidate=True, browser_release_review=review)
+            record = build_component(component, paths, stop, stable_candidate=True)
         finally:
             for sig, handler in previous.items():
                 signal.signal(sig, handler)
@@ -296,12 +280,6 @@ def _release(home: Path, component: str, values: dict[str, str]) -> dict:
                             # No trustworthy pre-install instance: install without launching anything.
                     record['observedInstances'] = [instance for instance, _ in observed]
                     install_app(home, folder, target, record, close_running=False)
-                elif component == BROWSER:
-                    policy = checkout
-                    if tip != commit:
-                        policy = run / 'delivery-policy'
-                        checkout_commit(policy, root, tip)
-                    install_browser(home, folder, target, record, policy_repo=policy / prefix)
                 else:
                     install_tools(home, folder, target, record)
         if component in DRIVERS:

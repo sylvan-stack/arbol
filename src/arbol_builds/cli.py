@@ -27,24 +27,19 @@ from .config import JS_SPACE, component_name, default_repository, locations
 from .launcher import json_line, standard_descriptors, write_all
 from .service import (
     Stop,
-    browser_lock,
-    browser_release_number,
-    browser_sha,
-    browser_support,
     build_component,
     build_details,
-    installed_browser_selection,
     list_builds,
     lock_build,
     prune_builds,
     show_build,
     withdraw_build,
 )
-from .unused import prune_browser_releases, prune_unused
+from .unused import prune_unused
 
 USAGE = ("arbol-builds build <component> [--repo <folder>] [--release-to <new-evidence-directory>] "
-         "[--browser-release <review-commit>] [--check <name>] [--package-only | --stable-candidate] "
-         "| release <component> [--commit <merged-sha>] [--repo <folder>] [--browser-release <review>] "
+         "[--check <name>] [--package-only | --stable-candidate] "
+         "| release <component> [--commit <merged-sha>] [--repo <folder>] "
          "| activate <component>@<stable-build> --instance <identity> --running-build <build> "
          "| switch-after-work <driver>@<build> --instance <invocation> --running-build <build> "
          "| select-driver <component>@<build> | promote <candidate-folder> [--unit-tests] | catalog | maintenance "
@@ -55,7 +50,6 @@ USAGE = ("arbol-builds build <component> [--repo <folder>] [--release-to <new-ev
          "| withdraw <component>@<build> --reason <text> "
          "| lock <component>@<build> | unlock <component>@<build> | prune <component> --keep <n> | prune --unused "
          "[--registry-dir <folder>] [--bin-dir <folder>] | release-run <run-directory> --evidence <report> "
-         "| browser-release inspect | browser-release approved-source | browser-release retire <selected-build> <selected-sha256>"
          "| driver-install fresh|replace|replace-provider|recover-custody|first-deployment <UUID> ... | driver-state <command> ..."
          "; a Trunk is the component arbol-trunk/<code name>")
 COMMANDS = ("build", "list", "show", "withdraw", "prune", "lock", "unlock")
@@ -105,36 +99,12 @@ def options(args: list[str], allowed: list[str], flags: set[str] | None = None) 
     return words, values
 
 
-def browser_reviewed_commit(home: Path, review: str) -> str:
-    if re.fullmatch(r"[0-9a-f]{40}", review) is None:
-        raise ValueError("An exact published Browser review commit is required.")
-    repository = home / "Artifacts/forester"
-    published = "refs/remotes/origin/main"
-    git: list[str | Path] = ["/usr/bin/git", "-C", repository]
-    subprocess.run([*git, "merge-base", "--is-ancestor", review, published], check=True)
-    # The block the Browser's own release gate reads (package-host.mjs
-    # migrationAdmissionPath); ABR-24's earlier block is superseded.
-    plan = "sagas/sylvan-stack/arbol-format-2-migration/browser-profile-migration/AFM-9.md"
-    text = subprocess.check_output([*git, "show", f"{review}:{plan}"], text=True)
-    marker = "AFM-9-RELEASE-SOURCE-ADMISSION"
-    blocks = re.findall(rf"<!-- {marker}:BEGIN -->\s*(.*?)\s*<!-- {marker}:END -->", text, re.DOTALL)
-    if len(blocks) != 1:
-        raise ValueError("The published Browser release plan needs one exact source approval.")
-    approval = json.loads(blocks[0])
-    source = approval.get("sourceGit", "")
-    if (approval.get("status") != "accepted" or approval.get("scope") != "production-candidate"
-            or not isinstance(source, str) or re.fullmatch(r"[0-9a-f]{40}", source) is None):
-        raise ValueError("The published Browser release plan does not name an accepted production commit.")
-    return source
-
-
-def committed_checkout(component: str, source: Path, run: Path, commit: str | None = None) -> str:
+def committed_checkout(component: str, source: Path, run: Path) -> str:
     """Keep an independent checkout of the chosen commit with the candidate."""
     git = "/usr/bin/git"
-    if commit is None:
-        commit = subprocess.check_output(
-            [git, "-C", source, "rev-parse", "--verify", "HEAD^{commit}"], text=True,
-        ).strip()
+    commit = subprocess.check_output(
+        [git, "-C", source, "rev-parse", "--verify", "HEAD^{commit}"], text=True,
+    ).strip()
     destination = run / "source"
     subprocess.run([git, "clone", "--no-hardlinks", "--no-checkout", "--quiet", "--", source, destination], check=True)
     subprocess.run([git, "-C", destination, "checkout", "--detach", "--quiet", commit], check=True)
@@ -149,7 +119,7 @@ def main(args: list[str]) -> int:
     try:
         if args[:1] == ['release']:
             from .component_release import release
-            words, values = options(args[1:], ['--commit', '--repo', '--browser-release'])
+            words, values = options(args[1:], ['--commit', '--repo'])
             if len(words) != 1:
                 raise ValueError(USAGE)
             # Producer tools inherit stderr for progress; reserve stdout for exactly one JSON reply.
@@ -261,30 +231,6 @@ def main(args: list[str]) -> int:
             from .promotion import promote
             output(promote(Path(words[0]), show_builder="--show-builder" in flags, unit_tests="--unit-tests" in flags))
             return 0
-        if args[:1] == ["browser-release"]:
-            home = Path(pwd.getpwuid(os.getuid()).pw_dir)
-            if args[1:] == ["approved-source"]:
-                published = subprocess.check_output(
-                    ["/usr/bin/git", "-C", home / "Artifacts/forester", "rev-parse", "--verify", "refs/remotes/origin/main"],
-                    text=True,
-                ).strip()
-                output({"source": browser_reviewed_commit(home, published)})
-                return 0
-            if args[1:] == ["inspect"]:
-                guard = browser_support(home) / "selection.lock"
-                if os.path.lexists(guard):
-                    with browser_lock(guard, shared=True):
-                        selection = installed_browser_selection(home)
-                else:
-                    selection = installed_browser_selection(home)
-                    if selection is not None:
-                        raise ValueError("Installed Browser selection has no guard.")
-                output({"selected": selection})
-                return 0
-            if (len(args) == 4 and args[1] == "retire" and browser_release_number(args[2]) and browser_sha(args[3])):
-                output(prune_browser_releases(home, args[2], args[3]))
-                return 0
-            raise ValueError("Usage: arbol-builds browser-release inspect | approved-source | retire <selected-build> <selected-sha256>.")
         if args[:1] == ["driver-install"]:
             from .driver_registration import install_command
 
@@ -305,7 +251,7 @@ def main(args: list[str]) -> int:
             return 0
         words, values = options(
             args, ["--registry-dir", "--bin-dir", "--repo", "--reason", "--keep", "--unused", "--release-to",
-                   "--browser-release", "--check", "--package-only", "--stable-candidate"],
+                   "--check", "--package-only", "--stable-candidate"],
             {"--unused", "--package-only", "--stable-candidate"},
         )
         command = words[0] if words else None
@@ -316,7 +262,7 @@ def main(args: list[str]) -> int:
         if "--unused" in values and (command != "prune" or len(words) > 1 or "--keep" in values):
             raise ValueError("--unused applies only to prune without a component or --keep.")
         for key in values:
-            if ((key in ("--repo", "--release-to", "--browser-release", "--check",
+            if ((key in ("--repo", "--release-to", "--check",
                          "--package-only", "--stable-candidate") and command != "build")
                     or (key == "--reason" and command != "withdraw")
                     or (key == "--keep" and command != "prune")):
@@ -376,9 +322,6 @@ def main(args: list[str]) -> int:
                     or any(path.is_relative_to(owner) and not path.is_relative_to(workspace_root) and
                            (path == builds or not path.is_relative_to(builds)) for path in destinations)):
                 raise ValueError("Use --registry-dir and --bin-dir inside a fresh temporary run.")
-            review = values.get("--browser-release")
-            if review is not None and (component != "arbol-browser" or "--release-to" in values):
-                raise ValueError("--browser-release requires an isolated Browser Build whose artifacts stay in the run.")
             stable_candidate = "--stable-candidate" in values
             if stable_candidate and "--release-to" in values:
                 raise ValueError("Stable candidates must retain the exact packaged artifact.")
@@ -410,11 +353,10 @@ def main(args: list[str]) -> int:
                     lease = candidate_lease(managed, component, owner, building=True)
                 with lease as stop.lease:
                     stop.workspace = managed
-                    if candidate_run is not None and (component == "arbol" or review is not None):
+                    if candidate_run is not None and component == "arbol":
                         repo = Path(paths.repo or default_repository(component))
-                        commit = browser_reviewed_commit(owner, review) if review is not None else None
-                        paths.repo = committed_checkout(component, repo, candidate_run, commit)
-                    record = build_component(component, paths, stop, browser_release_review=review,
+                        paths.repo = committed_checkout(component, repo, candidate_run)
+                    record = build_component(component, paths, stop,
                                              additional_check=values.get("--check"), package_only="--package-only" in values,
                                              stable_candidate=stable_candidate)
                     if managed is not None and workspaces.registered(owner, managed) is not None:

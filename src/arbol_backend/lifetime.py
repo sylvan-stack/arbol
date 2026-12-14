@@ -8,15 +8,14 @@ import os
 import socket
 import stat
 from pathlib import Path
-from typing import Literal
 
 from .model import Refused
 
 
 class Lifetime:
-    def __init__(self, folder: Path, name: Literal["backend", "seqoya"] = "backend") -> None:
-        self.path = folder / (name + ".sock")
-        self.lock_path = folder / (name + ".lock")
+    def __init__(self, folder: Path) -> None:
+        self.path = folder / "backend.sock"
+        self.lock_path = folder / "backend.lock"
         self.lock = -1
         self.socket: socket.socket | None = None
         self.socket_identity: tuple[int, int] | None = None

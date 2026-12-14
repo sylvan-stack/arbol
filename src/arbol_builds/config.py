@@ -23,6 +23,7 @@ from .launcher import (
     js_integer,
     positive,
     refuse_constant,
+    require_managed_component,
     schema_compatibility,
     trunk,
 )
@@ -51,6 +52,7 @@ def locations() -> Locations:
 
 
 def component_name(name: str) -> str:
+    require_managed_component(name)
     if trunk(name):
         if not code_name(name[len(TRUNKS) + 1:]):
             raise ValueError("A Trunk is named arbol-trunk/<code name>: one lower-case word of 1 to 32 letters and "

@@ -9,7 +9,7 @@
   import { AppChannel } from '../app-channel';
   import { Bridge, Refusal } from '../bridge';
   import { readSeqoyaAppearance, saveSeqoyaAppearance } from '../preferences';
-  import { mergeUsageEvidence, withAllowances, configuredSubscriptionCards, type ProxyWindow, type UsageEvidence } from './allowance-evidence';
+  import { withAllowances, configuredSubscriptionCards, type ProxyWindow, type UsageEvidence } from './allowance-evidence';
   import { readAllowanceHistory, saveAllowanceHistory } from './allowance-history';
   import { withModelLabels } from './subscription-model-labels';
   import { readUserScores, saveUserScore, withUserScores } from './subscription-user-scores';
@@ -25,15 +25,11 @@
   let vigorAccounts = $state<SubscriptionListing>();
   let evidence = $state<UsageEvidence>();
   let evidenceError = $state<string>();
-  let browserEvidence = $state<UsageEvidence>();
-  let browserIssues = $state<Record<string, string>>({});
-  let browserError = $state<string>();
-  let browserRequest = $state<number>();
-  let initialBrowserRead = $state(true);
+  let initialVigorRead = $state(true);
   let proxyWindows = $state<ProxyWindow[]>([]);
   let proxyError = $state<string>();
-  const combinedEvidence = $derived({ ...mergeUsageEvidence(evidence, browserEvidence), proxyWindows });
-  const waitingForPi = $derived(initialBrowserRead && subscriptions.connected && subscriptions.listing?.drivers.some(
+  const combinedEvidence = $derived({ ...evidence, proxyWindows });
+  const waitingForPi = $derived(initialVigorRead && subscriptions.connected && subscriptions.listing?.drivers.some(
     ({ driver, subscriptions: accounts }) => driver === 'pi' && accounts?.some(
       account => account.family === 'chatgpt' && account.state === 'signed_in',
     ),
@@ -46,7 +42,7 @@
   let monthlyEtcForecasts = $state.raw(readMonthlyEtcForecasts());
   const projection = $derived.by(() => {
     const history = { ...allowanceHistory };
-    const listing = withAllowances(vigorAccounts ?? subscriptions.listing, combinedEvidence, now, browserIssues, history);
+    const listing = withAllowances(vigorAccounts ?? subscriptions.listing, combinedEvidence, now, history);
     return { listing, history };
   });
   const subscriptionsWithScores = $derived(withUserScores(projection.listing, userScores));
@@ -60,7 +56,7 @@
     listing: subscriptionsWithScores,
     orderedCards: configuredSubscriptionCards(subscriptionsWithScores, proxyWindows, now),
     saveUserScore: (driver, account, score) => { userScores = saveUserScore(driver, account.id, score); },
-    evidenceError: browserError ?? proxyError ?? evidenceError ?? vigor.error,
+    evidenceError: proxyError ?? evidenceError ?? vigor.error,
   });
   const vigorView = $derived<VigorPriorityView>({
     ...vigor,
@@ -88,21 +84,14 @@
   let readSubscriptions: (() => Promise<void>) | undefined;
   let readProxyUsage: (() => Promise<void>) | undefined;
   let readVigor: (() => Promise<void>) | undefined;
-  let readBrowserUsage: ((savedOnly: boolean) => Promise<void>) | undefined;
   let readUsage: ((driver: string, subscription: string, startWindow?: boolean) => Promise<void>) | undefined;
   let retryWindowStarts: (() => void) | undefined;
-  let openUsagePage: ((driver: string, subscription: string) => Promise<void>) | undefined;
 
   function refreshSubscriptions(retryStarts = false) {
     if (retryStarts) retryWindowStarts?.();
     void readSubscriptions?.();
     void readProxyUsage?.();
     void readVigor?.();
-    if (activeTab === 'Subscriptions' || activeTab === 'Vigor') void readBrowserUsage?.(activeTab !== 'Subscriptions');
-  }
-
-  function openUsage(driver: string, subscription: string) {
-    void openUsagePage?.(driver, subscription);
   }
 
   const renameName: RenameSubscription = async (driver, account, name) => {
@@ -136,7 +125,6 @@
       onhello: () => {
         connection++;
         listRequest = undefined;
-        browserRequest = undefined;
         subscriptions = { connected: true, listing: subscriptions.listing };
         vigor = { ...vigor, loading: false };
         if (!ready) {
@@ -151,7 +139,6 @@
         if (state === 'Reconnecting…' || state === 'This window cannot work with this Bridge version.') {
           connection++;
           listRequest = undefined;
-          browserRequest = undefined;
           subscriptions = { connected: false, listing: subscriptions.listing };
         }
       },
@@ -254,51 +241,6 @@
     }
     readSubscriptions = reloadList;
 
-    async function dashboardRead(savedOnly: boolean) {
-      const reply = await app.call('app.refreshSubscriptionDashboards', savedOnly ? { savedOnly: true } : {});
-      if (!reply.evidence || typeof reply.evidence !== 'object' || Array.isArray(reply.evidence)
-        || !reply.issues || typeof reply.issues !== 'object' || Array.isArray(reply.issues)
-        || Object.values(reply.issues).some((issue) => typeof issue !== 'string')) {
-        throw new Error('Invalid Arbol Browser usage reply.');
-      }
-      return { evidence: reply.evidence as UsageEvidence, issues: reply.issues as Record<string, string> };
-    }
-
-    readBrowserUsage = async (savedOnly) => {
-      if (!active || !subscriptions.connected || browserRequest === connection) return;
-      const requestedOn = connection;
-      browserRequest = requestedOn;
-      try {
-        if (initialBrowserRead && !savedOnly) {
-          try {
-            const saved = await dashboardRead(true);
-            if (!isCurrent(requestedOn)) return;
-            if (Array.isArray(saved.evidence.browserReports)) browserEvidence = saved.evidence;
-            now = Date.now();
-          } catch {
-            // A saved read may be unavailable during a native host handoff. Try the live read.
-          }
-        }
-        if (!isCurrent(requestedOn)) return;
-        const reply = await dashboardRead(savedOnly || activeTab !== 'Subscriptions');
-        if (!isCurrent(requestedOn)) return;
-        // A verified empty catalogue can replace saved evidence. A failed read cannot.
-        if (Array.isArray(reply.evidence.browserReports)) browserEvidence = reply.evidence;
-        browserIssues = reply.issues;
-        browserError = undefined;
-        now = Date.now();
-      } catch (error) {
-        if (isCurrent(requestedOn)) browserError = error instanceof Refusal ? error.message
-          : 'The App did not return readable Arbol Browser usage.';
-      } finally {
-        if (isCurrent(requestedOn)) {
-          initialBrowserRead = false;
-          queueMicrotask(refreshWindows);
-        }
-        if (browserRequest === requestedOn) browserRequest = undefined;
-      }
-    };
-
     readVigor = async () => {
       if (!active || vigor.loading || !subscriptions.connected) return;
       const requestedOn = connection;
@@ -322,7 +264,6 @@
         }
         now = Date.now();
         vigor = { rollup: retainVigor(reply as unknown as VigorRollup, vigor.rollup) };
-        refreshWindows();
       } catch (error) {
         if (!isCurrent(requestedOn)) return;
         vigor = {
@@ -334,6 +275,11 @@
               : error.message
             : 'The App did not return a readable Vigor rollup.',
         };
+      } finally {
+        if (isCurrent(requestedOn)) {
+          initialVigorRead = false;
+          refreshWindows();
+        }
       }
     };
 
@@ -475,50 +421,12 @@
       if (isCurrent(requestedOn)) await reloadList();
     };
 
-    openUsagePage = async (driver, subscription) => {
-      const key = subscriptionKey(driver, subscription);
-      const requestedOn = connection;
-      const account = subscriptions.listing?.drivers.find((entry) => entry.driver === driver)
-        ?.subscriptions?.find((row) => row.id === subscription);
-      if (!active || !subscriptions.connected || account?.state !== 'signed_in' || subscriptions.usageOpening) return;
-      subscriptions = {
-        ...subscriptions, usageOpening: key, usageOpened: undefined,
-        usageLinkErrors: { ...subscriptions.usageLinkErrors, [key]: undefined },
-      };
-      const sameAccount = () => isCurrent(requestedOn) && subscriptions.listing?.drivers
-        .find(entry => entry.driver === driver)?.subscriptions?.some(row => row.id === subscription
-          && row.createdAt === account.createdAt && row.family === account.family && row.state === 'signed_in');
-      try {
-        const result = await app.call('app.openSubscriptionUsage', { driver, subscription });
-        if (result.status !== 'opened' && result.status !== 'cancelled') {
-          throw new Error('Invalid Browser opening result.');
-        }
-        if (result.status === 'opened' && sameAccount()) subscriptions = {
-          ...subscriptions, usageOpened: { key, createdAt: account.createdAt, family: account.family },
-        };
-      } catch (error) {
-        if (sameAccount()) subscriptions = {
-          ...subscriptions,
-          usageLinkErrors: {
-            ...subscriptions.usageLinkErrors,
-            [key]: error instanceof Refusal ? error.message : 'Could not open this usage page in Arbol Browser.',
-          },
-        };
-      } finally {
-        if (isCurrent(requestedOn) && subscriptions.usageOpening === key) {
-          subscriptions = { ...subscriptions, usageOpening: undefined };
-        }
-      }
-    };
-
     return () => {
       active = false;
       readSubscriptions = undefined;
       readVigor = undefined;
-      readBrowserUsage = undefined;
       readUsage = undefined;
       retryWindowStarts = undefined;
-      openUsagePage = undefined;
       renameSubscription = undefined;
       clearInterval(expiryClock);
       clearInterval(calibrationClock);
@@ -531,6 +439,6 @@
 <SeqoyaLab fitted {connectionStatus}
   subscriptions={subscriptionView} vigor={vigorView} onTabChange={changeTab}
   onRefreshSubscriptions={() => refreshSubscriptions(true)} onRefreshVigor={() => refreshSubscriptions(true)}
-  onOpenUsage={openUsage} onRenameSubscription={renameName}
+  onRenameSubscription={renameName}
   appearanceReady={ready} bind:theme={appearance.theme} bind:uiScale={appearance.uiScale}
   onAppearanceChange={() => { if (ready) saveSeqoyaAppearance('installation', appearance); }} />

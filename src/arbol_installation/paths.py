@@ -97,20 +97,6 @@ def proxy_apps_directory(home: Path | None = None) -> Path:
     return _account(home) / "Applications"
 
 
-def browser_launcher(home: Path | None = None) -> Path:
-    return launcher_directory(home) / "arbol-browser"
-
-
-def browser_support(home: Path | None = None) -> Path:
-    """The Browser's signed images, release receipts, selection and guards."""
-    return apps_directory(home) / "arbol-browser"
-
-
-def browser_mounts(home: Path | None = None) -> Path:
-    """Where the installed Browser images are mounted, one folder per Build."""
-    return browser_support(home) / ".mounted" / "arbol-browser"
-
-
 def standalone_driver_command(component: str, home: Path | None = None) -> Path:
     """A standalone Driver's command: `arbol-codex-driver-standalone` for the whole standalone Codex Driver, and
     `<component>-accounts` for the Pi account helper, since `bin/<component>` is the Driver gate. Their

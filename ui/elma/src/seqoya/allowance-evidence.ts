@@ -1,5 +1,5 @@
 import {
-  configuredSubscriptionRoster, formatSubscriptionCardTime, formatSubscriptionTime, subscriptionKey,
+  configuredSubscriptionRoster, formatSubscriptionCardTime, formatSubscriptionTime,
   type AllowanceView, type ConfiguredSubscriptionCard, type SubscriptionListing,
   type EstimatedTokenCost, type SubscriptionMetrics, type SubscriptionPrice, type SubscriptionRecord, type SubscriptionWindow,
 } from '../../design-system/src/sections/seqoya-subscriptions';
@@ -183,20 +183,6 @@ const integer = new Intl.NumberFormat();
 function sameCreation(expected: string | undefined, current: string | undefined): boolean {
   const created = Date.parse(expected ?? '');
   return Number.isFinite(created) && created === Date.parse(current ?? '');
-}
-
-function newerReading<T extends { observedAt: string }>(stored?: T, browser?: T): T | undefined {
-  return browser && (!stored || Date.parse(browser.observedAt) > Date.parse(stored.observedAt)) ? browser : stored;
-}
-
-export function mergeUsageEvidence(stored?: UsageEvidence, browser?: UsageEvidence): UsageEvidence | undefined {
-  return browser ? {
-    ...stored,
-    browserReports: browser.browserReports,
-    claudeDashboard: newerReading(stored?.claudeDashboard, browser.claudeDashboard),
-    piChatGPT: newerReading(stored?.piChatGPT, browser.piChatGPT),
-    piChatGPTCalibration: stored?.piChatGPT,
-  } : stored;
 }
 
 function recentObservation(observedAt: string, now: number): boolean {
@@ -876,7 +862,7 @@ function endTime(window: SubscriptionWindow) {
 
 export function withAllowances(
   listing: SubscriptionListing | undefined, evidence: UsageEvidence | undefined, now: number,
-  browserIssues?: Record<string, string>, history?: AllowanceHistory,
+  history?: AllowanceHistory,
 ): SubscriptionListing | undefined {
   if (!listing) return undefined;
   const signedInCodex = listing.drivers.filter(entry => entry.driver === 'codex')
@@ -892,13 +878,9 @@ export function withAllowances(
   const withoutCalibration = { ...evidence, codexWeeklyCalibration: undefined };
   return { drivers: listing.drivers.map((driver) => ({
     ...driver, subscriptions: driver.subscriptions?.map((account) => {
-      const key = subscriptionKey(driver.driver, account.id);
       const view = allowance(driver.driver, account, evidence, now);
       const metrics = subscriptionMetrics(driver.driver, account, view,
         ambiguous.has(account) ? withoutCalibration : evidence, now, history);
-      // The backend keys Browser usage issues as `driver/subscription`.
-      const browserIssue = browserIssues?.[`${driver.driver}/${account.id}`] ?? browserIssues?.[key];
-      if (browserIssue && account.state === 'signed_in') metrics.issues = [...(metrics.issues ?? []), browserIssue];
       return { ...account, allowance: view, metrics };
     }),
   })) };

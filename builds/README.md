@@ -74,8 +74,8 @@ from the shared checkout of `arbol-app`.
 
 The installed apps are in the hidden `~/.arbol`, where Finder, Spotlight and the
 Dock do not show them. `python3 scripts/install_proxy_apps.py` writes a proxy app
-into `~/Applications` for each bundle in `~/.arbol/apps/`, for the Arbol Browser
-and for the Arbol Design System preview (ARC-5.18). A proxy app starts the app
+into `~/Applications` for the supported bundles in `~/.arbol/apps/` and for the
+Arbol Design System preview (ARC-5.18). A proxy app starts the app
 from its installed place, so it always starts the stable Build installed last.
 Run the script again after a new app or a changed icon.
 
@@ -118,18 +118,16 @@ or promoting a prepared candidate of that component. Use a corrective
 commit to resume stable delivery.
 
 Rollback requires a retained stable artifact and compatibility with the
-installed data. Native promotions retain the outgoing signed bundle, and
-Browser promotions retain its outgoing signed launcher and previous image.
-Close guarded Browser sessions before restoring an older release. A
+installed data. Native promotions retain the outgoing signed bundle. A
 registered Driver whose state has been migrated needs its guarded
 deployment procedure to restore the matching state.
 
 Each repository describes its own build:
 
 Use `build --package-only` to prepare a temporary candidate with its packaging
-checks. The Build record marks it as package-only. Use the standard signed
-release command for Arbol Browser and the component's promotion procedure
-to install a stable Build.
+checks. The Build record marks it as package-only. Use the component's
+promotion procedure to install a stable Build. Arbol Browser is retired from
+shared build and release management; its historical records are retained.
 
 ```json
 {
